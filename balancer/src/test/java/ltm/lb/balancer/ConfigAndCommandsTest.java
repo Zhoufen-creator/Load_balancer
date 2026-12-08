@@ -105,8 +105,68 @@ class ConfigAndCommandsTest {
         assertEquals("INVALID_VALUE", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"set_algorithm\",\"params\":{\"algorithm\":\"RANDOM\"}}")));
         assertEquals("INVALID_VALUE", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"set_rate_limit\",\"params\":{\"capacity\":-1}}")));
         assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"action\":\"set_algorithm\"}")));
-        assertEquals("NOT_SUPPORTED", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"drain\",\"params\":{\"backendId\":\"A\"}}")));
+        assertEquals("NOT_SUPPORTED", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"add_backend\",\"params\":{\"backendId\":\"A\"}}")));
+        assertEquals("NOT_SUPPORTED", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"A\"}}")));
+        assertEquals("UNKNOWN_BACKEND", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"drain\",\"params\":{\"backendId\":\"Z\"}}")));
+        assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"drain\",\"params\":{}}")));
+        assertEquals("UNKNOWN_BACKEND", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"undrain\",\"params\":{\"backendId\":\"Z\"}}")));
+        assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"undrain\"}")));
         assertTrue(events.isEmpty());
         assertEquals("ROUND_ROBIN", pool.strategy().name());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void drainAndUndrain() {
+        Backend a = pool.find("A").orElseThrow();
+        Backend b = pool.find("B").orElseThrow();
+        a.status(ltm.lb.balancer.core.BackendStatus.UP);
+        b.status(ltm.lb.balancer.core.BackendStatus.UP);
+        assertEquals(2, pool.eligible().size());
+
+        Map<String, Object> ack = cmd("{\"type\":\"command\",\"id\":\"d-1\",\"action\":\"drain\",\"params\":{\"backendId\":\"A\"}}");
+        assertEquals(true, ack.get("ok"));
+        Map<String, Object> res = (Map<String, Object>) ack.get("result");
+        assertEquals("A", res.get("backendId"));
+        assertEquals(true, res.get("draining"));
+        assertTrue(a.draining());
+        assertEquals(1, events.size());
+        assertEquals("BACKEND_DRAINING", events.get(0).kind());
+        assertTrue(events.get(0).data().isEmpty());
+        // health status untouched, but never eligible / selected while draining
+        assertEquals(ltm.lb.balancer.core.BackendStatus.UP, a.status());
+        assertEquals(List.of(b), pool.eligible());
+        for (int i = 0; i < 20; i++) {
+            assertEquals(b, pool.select(null, null).orElseThrow());
+        }
+
+        // repeated drain: ack ok, no second event
+        ack = cmd("{\"type\":\"command\",\"id\":\"d-2\",\"action\":\"drain\",\"params\":{\"backendId\":\"A\"}}");
+        assertEquals(true, ack.get("ok"));
+        assertEquals(true, ((Map<String, Object>) ack.get("result")).get("draining"));
+        assertEquals(1, events.size());
+
+        ack = cmd("{\"type\":\"command\",\"id\":\"u-1\",\"action\":\"undrain\",\"params\":{\"backendId\":\"A\"}}");
+        assertEquals(true, ack.get("ok"));
+        assertEquals(false, ((Map<String, Object>) ack.get("result")).get("draining"));
+        assertEquals(false, a.draining());
+        assertEquals(2, events.size());
+        assertEquals("BACKEND_UNDRAINED", events.get(1).kind());
+        assertEquals(2, pool.eligible().size());
+
+        // undrain when not draining: ack ok, no event
+        ack = cmd("{\"type\":\"command\",\"id\":\"u-2\",\"action\":\"undrain\",\"params\":{\"backendId\":\"A\"}}");
+        assertEquals(true, ack.get("ok"));
+        assertEquals(2, events.size());
+    }
+
+    @Test
+    void drainKeepsTunnelsOpen() {
+        Backend a = pool.find("A").orElseThrow();
+        boolean[] closed = {false};
+        a.registerTunnel(() -> closed[0] = true);
+        cmd("{\"type\":\"command\",\"id\":\"d-1\",\"action\":\"drain\",\"params\":{\"backendId\":\"A\"}}");
+        assertEquals(false, closed[0]);
+        assertEquals(ltm.lb.balancer.core.BackendStatus.UNKNOWN, a.status());
     }
 }
