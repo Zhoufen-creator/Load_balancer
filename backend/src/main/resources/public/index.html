@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Served by {{ID}}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body style="--page-color: {{COLOR}}">
+<header class="page-head">
+  <h1>Page served by <span class="sid" style="background: {{COLOR}}">{{ID}}</span></h1>
+  <p class="muted">This HTML came from backend {{ID}}. The live connection below may land on any backend.</p>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Live WebSocket</h2>
+    <div class="live">
+      <div id="badge" class="badge">?</div>
+      <div>
+        <div id="state" class="state">CONNECTING…</div>
+        <div id="tick" class="muted">no tick yet</div>
+        <div id="url" class="muted small"></div>
+      </div>
+    </div>
+    <h3>History</h3>
+    <ol id="history" class="history"></ol>
+  </section>
+
+  <section class="card">
+    <h2>HTTP requests</h2>
+    <button id="send10">Send 10 HTTP requests</button>
+    <ol id="answers" class="answers"></ol>
+  </section>
+</main>
+<script src="/static/live.js"></script>
+</body>
+</html>

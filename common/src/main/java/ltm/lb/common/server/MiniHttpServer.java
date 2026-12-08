@@ -227,7 +227,7 @@ public final class MiniHttpServer {
         ss.setReuseAddress(true);
         ss.bind(new InetSocketAddress(InetAddress.getByName(host), port), 512);
         serverSocket = ss;
-        acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(true).start(this::acceptLoop);
+        acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
         return this;
     }
 

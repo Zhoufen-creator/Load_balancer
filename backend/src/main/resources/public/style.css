@@ -1,0 +1,20 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f5f7; color: #1d2330; }
+.page-head { background: var(--page-color, #455a64); color: #fff; padding: 18px 24px; }
+.page-head h1 { margin: 0 0 4px; font-size: 1.6rem; }
+.page-head .muted { color: rgba(255,255,255,.85); }
+.sid { display: inline-block; padding: 0 12px; border-radius: 8px; border: 2px solid #fff; }
+main { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; padding: 16px; max-width: 1100px; margin: 0 auto; }
+.card { background: #fff; border-radius: 12px; padding: 16px 20px; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+h2 { margin-top: 0; }
+.live { display: flex; gap: 18px; align-items: center; }
+.badge { width: 110px; height: 110px; border-radius: 18px; display: flex; align-items: center; justify-content: center; font-size: 3.4rem; font-weight: 800; color: #fff; background: #9e9e9e; transition: background .3s; }
+.state { font-size: 1.3rem; font-weight: 700; }
+.state.ok { color: #2e7d32; }
+.state.bad { color: #c62828; }
+.muted { color: #667085; }
+.small { font-size: .8rem; }
+.history, .answers { font-family: ui-monospace, Consolas, monospace; font-size: .9rem; max-height: 320px; overflow: auto; padding-left: 22px; }
+.answers li span { display: inline-block; min-width: 28px; text-align: center; color: #fff; border-radius: 4px; margin-left: 6px; }
+button { font-size: 1rem; padding: 10px 16px; border-radius: 8px; border: 0; background: #1d2330; color: #fff; cursor: pointer; }
+button:disabled { opacity: .5; }
