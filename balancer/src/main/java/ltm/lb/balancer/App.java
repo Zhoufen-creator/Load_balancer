@@ -3,6 +3,10 @@ package ltm.lb.balancer;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.ConsoleHandler;
 import java.util.logging.FileHandler;
 import java.util.logging.Formatter;
@@ -13,6 +17,7 @@ import java.util.logging.Logger;
 
 import ltm.lb.balancer.config.ConfigLoader;
 import ltm.lb.balancer.config.LbConfig;
+import ltm.lb.balancer.metrics.AccessLog;
 
 /** Entry point: load + validate config, wire components, start planes, install the shutdown hook. */
 public final class App {
@@ -56,9 +61,10 @@ public final class App {
         }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             lb.stop();
-            for (Handler h : Logger.getLogger("").getHandlers()) {
-                h.flush();
-            }
+            // Drain the background access-log writer and switch it to synchronous writes. It publishes straight to the
+            // handlers below, which the JUL shutdown hook (running concurrently) cannot close: see KeepOpenHandler.
+            AccessLog.shutdownShared(5000);
+            flushLogHandlers();
         }, "lb-shutdown"));
         String dataHost = cfg.listen.host.equals("0.0.0.0") ? "127.0.0.1" : cfg.listen.host;
         log.info("""
@@ -73,26 +79,61 @@ public final class App {
                 cfg.healthCheck.intervalMs));
     }
 
+    /** The real console/file handlers (root only holds {@link KeepOpenHandler} wrappers around them). */
+    private static volatile List<Handler> logHandlers = List.of();
+
+    static void flushLogHandlers() {
+        for (Handler h : logHandlers) {
+            try {
+                h.flush();
+            } catch (RuntimeException ignored) {
+                // best effort at shutdown
+            }
+        }
+    }
+
+    /**
+     * Root-logger wrapper whose {@code close()} only flushes. {@code LogManager}'s own shutdown hook resets the logger tree
+     * (closing every root handler) concurrently with ours; without this wrapper it could close the file handler before the
+     * access-log writer has written its last lines. The real handlers stay open (and flush per record) until the JVM exits,
+     * so lines logged during or after our shutdown hook still reach console and file.
+     */
+    static final class KeepOpenHandler extends Handler {
+        private final Handler delegate;
+
+        KeepOpenHandler(Handler delegate) {
+            this.delegate = delegate;
+            setLevel(delegate.getLevel());
+        }
+
+        @Override
+        public void publish(LogRecord r) {
+            delegate.publish(r);
+        }
+
+        @Override
+        public void flush() {
+            delegate.flush();
+        }
+
+        @Override
+        public void close() {
+            delegate.flush();
+        }
+    }
+
     /** One-line formatter, console + rotating file logs/lb.log (5 × 5 MB). */
     static void setupLogging(LbConfig.Logging lc) {
         Logger root = Logger.getLogger("");
         for (Handler h : root.getHandlers()) {
             root.removeHandler(h);
         }
+        List<Handler> handlers = new ArrayList<>();
         Level level = Level.parse(lc.level);
         Formatter f = new Formatter() {
             @Override
             public String format(LogRecord r) {
-                String lvl = r.getLevel().getName();
-                String src = r.getLoggerName() == null ? "" : r.getLoggerName().substring(r.getLoggerName().lastIndexOf('.') + 1);
-                String msg = formatMessage(r);
-                StringBuilder sb = new StringBuilder();
-                sb.append(String.format("%1$tH:%1$tM:%1$tS.%1$tL", r.getMillis())).append(' ').append(String.format("%-7s", lvl))
-                        .append(' ').append(String.format("%-14s", src)).append(' ').append(msg).append(System.lineSeparator());
-                if (r.getThrown() != null) {
-                    sb.append("    ").append(r.getThrown()).append(System.lineSeparator());
-                }
-                return sb.toString();
+                return formatLine(r, formatMessage(r));
             }
         };
         ConsoleHandler ch = new ConsoleHandler();
@@ -103,17 +144,64 @@ public final class App {
         } catch (Exception ignored) {
             // keep default
         }
-        root.addHandler(ch);
+        handlers.add(ch);
         try {
             Files.createDirectories(Path.of(lc.dir));
             FileHandler fh = new FileHandler(Path.of(lc.dir, "lb.%g.log").toString(), 5 * 1024 * 1024, 5, true);
             fh.setLevel(level);
             fh.setFormatter(f);
             fh.setEncoding("UTF-8");
-            root.addHandler(fh);
+            handlers.add(fh);
         } catch (IOException e) {
             System.err.println("warning: cannot open log file in " + lc.dir + ": " + e.getMessage());
         }
+        for (Handler h : handlers) {
+            root.addHandler(new KeepOpenHandler(h));
+        }
+        logHandlers = List.copyOf(handlers);
+        AccessLog.publishTo(handlers.toArray(new Handler[0]));
         root.setLevel(level);
+    }
+
+    /**
+     * One log line: {@code HH:mm:ss.SSS LEVEL   source         message}. Built by hand instead of three
+     * {@code String.format} calls (each parses its pattern and the {@code %t} one allocates a Calendar): this runs once per
+     * access-log line.
+     */
+    static String formatLine(LogRecord r, String msg) {
+        String lvl = r.getLevel().getName();
+        String name = r.getLoggerName();
+        String src = name == null ? "" : name.substring(name.lastIndexOf('.') + 1);
+        LocalTime t = LocalTime.ofInstant(r.getInstant(), ZoneId.systemDefault());
+        StringBuilder sb = new StringBuilder(40 + msg.length());
+        pad2(sb, t.getHour()).append(':');
+        pad2(sb, t.getMinute()).append(':');
+        pad2(sb, t.getSecond()).append('.');
+        int ms = t.getNano() / 1_000_000;
+        if (ms < 100) {
+            sb.append('0');
+        }
+        pad2(sb, ms).append(' ');
+        padRight(sb, lvl, 7).append(' ');
+        padRight(sb, src, 14).append(' ').append(msg).append(System.lineSeparator());
+        if (r.getThrown() != null) {
+            sb.append("    ").append(r.getThrown()).append(System.lineSeparator());
+        }
+        return sb.toString();
+    }
+
+    private static StringBuilder pad2(StringBuilder sb, int v) {
+        if (v < 10) {
+            sb.append('0');
+        }
+        return sb.append(v);
+    }
+
+    private static StringBuilder padRight(StringBuilder sb, String s, int width) {
+        sb.append(s);
+        for (int i = s.length(); i < width; i++) {
+            sb.append(' ');
+        }
+        return sb;
     }
 }
