@@ -1,0 +1,449 @@
+package ltm.lb.loadgen;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+/**
+ * Load generator CLI (API.md §6). Independent of the {@code common} module on purpose: uses the JDK HttpClient (forced
+ * to HTTP/1.1) and the JDK WebSocket client.
+ */
+public final class LoadGen {
+
+    private LoadGen() {
+    }
+
+    // ------------------------------------------------------------------ CLI
+
+    static final class Args {
+        final Map<String, String> values = new HashMap<>();
+
+        String get(String k, String def) {
+            return values.getOrDefault(k, def);
+        }
+
+        int getInt(String k, int def) {
+            String v = values.get(k);
+            return v == null ? def : Integer.parseInt(v);
+        }
+
+        static Args parse(String[] a, int from) {
+            Args r = new Args();
+            for (int i = from; i < a.length; i++) {
+                if (!a[i].startsWith("--")) {
+                    throw new IllegalArgumentException("unexpected argument " + a[i]);
+                }
+                String k = a[i].substring(2);
+                if (i + 1 >= a.length) {
+                    throw new IllegalArgumentException("--" + k + " needs a value");
+                }
+                r.values.put(k, a[++i]);
+            }
+            return r;
+        }
+    }
+
+    public static void main(String[] argv) {
+        if (argv.length == 0) {
+            usage();
+            System.exit(2);
+        }
+        try {
+            Args a = Args.parse(argv, 1);
+            switch (argv[0]) {
+                case "http" -> http(a);
+                case "ws" -> ws(a);
+                case "flood" -> flood(a);
+                default -> {
+                    usage();
+                    System.exit(2);
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            System.err.println("error: " + e.getMessage());
+            usage();
+            System.exit(2);
+        }
+        System.exit(0);
+    }
+
+    private static void usage() {
+        System.err.println("""
+                usage:
+                  loadgen http  --url http://127.0.0.1:8080/api/info --requests 1000 --concurrency 50 [--duration-s N] [--timeout-ms 10000]
+                  loadgen ws    --url ws://127.0.0.1:8080/ws/live --clients 30 [--duration-s 0]
+                  loadgen flood --url http://127.0.0.1:8080/api/info --rps 50 --duration-s 10""");
+    }
+
+    private static HttpClient httpClient(int timeoutMs, ExecutorService exec) {
+        return HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(timeoutMs))
+                .executor(exec)
+                .build();
+    }
+
+    // ------------------------------------------------------------------ http
+
+    static void http(Args a) {
+        String url = required(a, "url");
+        int requests = a.getInt("requests", 1000);
+        int concurrency = a.getInt("concurrency", 50);
+        int durationS = a.getInt("duration-s", 0);
+        int timeoutMs = a.getInt("timeout-ms", 10000);
+        if (concurrency < 1 || requests < 1 || durationS < 0 || timeoutMs < 1) {
+            throw new IllegalArgumentException("numbers must be positive");
+        }
+        URI uri = URI.create(url);
+        ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
+        HttpClient client = httpClient(timeoutMs, exec);
+        Stats stats = new Stats();
+        AtomicInteger next = new AtomicInteger();
+        long start = System.nanoTime();
+        long endAt = durationS > 0 ? start + durationS * 1_000_000_000L : Long.MAX_VALUE;
+        if (durationS > 0) {
+            System.out.printf("Running %d s with concurrency %d against %s%n", durationS, concurrency, url);
+        } else {
+            System.out.printf("Sending %d requests with concurrency %d to %s%n", requests, concurrency, url);
+        }
+        CountDownLatch done = new CountDownLatch(concurrency);
+        Thread progress = null;
+        if (durationS > 0) {
+            progress = Thread.ofVirtual().start(() -> {
+                long last = 0;
+                try {
+                    while (true) {
+                        Thread.sleep(1000);
+                        long t = (System.nanoTime() - start) / 1_000_000_000L;
+                        long n = stats.total();
+                        System.out.printf("t=%ds requests=%d (+%d) failed=%d %s%n", t, n, n - last, stats.failed.sum(), stats.servedByShort());
+                        last = n;
+                    }
+                } catch (InterruptedException ignored) {
+                    // done
+                }
+            });
+        }
+        for (int w = 0; w < concurrency; w++) {
+            exec.submit(() -> {
+                try {
+                    while (true) {
+                        if (durationS > 0) {
+                            if (System.nanoTime() >= endAt) {
+                                break;
+                            }
+                        } else if (next.getAndIncrement() >= requests) {
+                            break;
+                        }
+                        HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofMillis(timeoutMs)).GET().build();
+                        long t0 = System.nanoTime();
+                        try {
+                            HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+                            double ms = (System.nanoTime() - t0) / 1e6;
+                            stats.record(resp.statusCode(), resp.headers().firstValue("X-Served-By").orElse("?"), ms);
+                        } catch (Exception e) {
+                            stats.error(e);
+                        }
+                    }
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+        try {
+            done.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (progress != null) {
+            progress.interrupt();
+        }
+        double secs = (System.nanoTime() - start) / 1e9;
+        stats.printReport(secs);
+        exec.shutdownNow();
+    }
+
+    /** Thread-safe request statistics. */
+    static final class Stats {
+        final LongAdder ok = new LongAdder();
+        final LongAdder failed = new LongAdder();
+        final Map<Integer, LongAdder> status = new ConcurrentHashMap<>();
+        final Map<String, LongAdder> servedBy = new ConcurrentHashMap<>();
+        final Map<String, LongAdder> errors = new ConcurrentHashMap<>();
+        final List<Double> latencies = new ArrayList<>();
+
+        void record(int code, String by, double ms) {
+            status.computeIfAbsent(code, k -> new LongAdder()).increment();
+            if (code >= 500) {
+                failed.increment();
+            } else {
+                ok.increment();
+            }
+            if (code < 400) {
+                servedBy.computeIfAbsent(by, k -> new LongAdder()).increment();
+            }
+            synchronized (latencies) {
+                latencies.add(ms);
+            }
+        }
+
+        void error(Exception e) {
+            failed.increment();
+            String k = e.getClass().getSimpleName();
+            errors.computeIfAbsent(k, x -> new LongAdder()).increment();
+        }
+
+        long total() {
+            return ok.sum() + failed.sum();
+        }
+
+        String servedByShort() {
+            StringBuilder sb = new StringBuilder();
+            new TreeMap<>(servedBy).forEach((k, v) -> sb.append(k).append('=').append(v.sum()).append(' '));
+            return sb.toString().trim();
+        }
+
+        void printReport(double secs) {
+            long total = total();
+            System.out.printf("Requests: %d  ok: %d  failed: %d  duration: %.2f s  throughput: %.1f req/s%n", total, ok.sum(), failed.sum(), secs,
+                    total / Math.max(secs, 1e-9));
+            StringBuilder st = new StringBuilder("Status:    ");
+            new TreeMap<>(status).forEach((k, v) -> st.append(' ').append(k).append('=').append(v.sum()));
+            System.out.println(st);
+            long servedTotal = servedBy.values().stream().mapToLong(LongAdder::sum).sum();
+            StringBuilder sb = new StringBuilder("Served by: ");
+            new TreeMap<>(servedBy).forEach((k, v) -> sb.append(String.format(" %s=%d (%.1f%%)", k, v.sum(), 100.0 * v.sum() / Math.max(1, servedTotal))));
+            System.out.println(sb);
+            if (!errors.isEmpty()) {
+                StringBuilder eb = new StringBuilder("Errors:    ");
+                errors.forEach((k, v) -> eb.append(' ').append(k).append('=').append(v.sum()));
+                System.out.println(eb);
+            }
+            List<Double> l;
+            synchronized (latencies) {
+                l = new ArrayList<>(latencies);
+            }
+            if (!l.isEmpty()) {
+                l.sort(Double::compare);
+                System.out.printf("Latency ms: p50=%.1f  p95=%.1f  p99=%.1f  max=%.1f%n", pct(l, 50), pct(l, 95), pct(l, 99), l.get(l.size() - 1));
+            }
+        }
+
+        static double pct(List<Double> sorted, double p) {
+            int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
+            return sorted.get(Math.max(0, Math.min(sorted.size() - 1, idx)));
+        }
+    }
+
+    // ------------------------------------------------------------------ ws
+
+    static void ws(Args a) {
+        String url = required(a, "url");
+        int clients = a.getInt("clients", 30);
+        int durationS = a.getInt("duration-s", 0);
+        if (clients < 1 || durationS < 0) {
+            throw new IllegalArgumentException("numbers must be positive");
+        }
+        URI uri = URI.create(url);
+        ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
+        HttpClient client = httpClient(5000, exec);
+        Map<Integer, String> serverOf = new ConcurrentHashMap<>();
+        AtomicLong reconnects = new AtomicLong();
+        AtomicLong failures = new AtomicLong();
+        long start = System.nanoTime();
+        System.out.printf("Opening %d WebSocket clients to %s%s%n", clients, url, durationS == 0 ? " (Ctrl+C to stop)" : "");
+        for (int i = 0; i < clients; i++) {
+            int idx = i;
+            exec.submit(() -> wsClientLoop(client, uri, idx, serverOf, reconnects, failures));
+        }
+        long endAt = durationS > 0 ? start + durationS * 1_000_000_000L : Long.MAX_VALUE;
+        try {
+            while (System.nanoTime() < endAt) {
+                Thread.sleep(1000);
+                long t = (System.nanoTime() - start) / 1_000_000_000L;
+                Map<String, Integer> per = new TreeMap<>();
+                serverOf.values().forEach(s -> per.merge(s, 1, Integer::sum));
+                StringBuilder sb = new StringBuilder();
+                per.forEach((k, v) -> sb.append(' ').append(k).append('=').append(v));
+                System.out.printf("t=%ds connected=%d%s reconnects=%d%s%n", t, serverOf.size(), sb, reconnects.get(),
+                        failures.get() > 0 ? " connectFailures=" + failures.get() : "");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        exec.shutdownNow();
+    }
+
+    private static void wsClientLoop(HttpClient client, URI uri, int idx, Map<Integer, String> serverOf, AtomicLong reconnects, AtomicLong failures) {
+        int attempt = 0;
+        boolean everConnected = false;
+        while (!Thread.currentThread().isInterrupted()) {
+            CompletableFuture<Integer> closed = new CompletableFuture<>();
+            WebSocket.Listener listener = new WebSocket.Listener() {
+                final StringBuilder buf = new StringBuilder();
+
+                @Override
+                public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+                    buf.append(data);
+                    if (last) {
+                        String msg = buf.toString();
+                        buf.setLength(0);
+                        try {
+                            JsonObject o = JsonParser.parseString(msg).getAsJsonObject();
+                            if (o.has("type") && "welcome".equals(o.get("type").getAsString())) {
+                                serverOf.put(idx, o.get("server").getAsString());
+                            }
+                        } catch (RuntimeException ignored) {
+                            // ignore
+                        }
+                    }
+                    ws.request(1);
+                    return null;
+                }
+
+                @Override
+                public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
+                    closed.complete(statusCode);
+                    return null;
+                }
+
+                @Override
+                public void onError(WebSocket ws, Throwable error) {
+                    closed.complete(1006);
+                }
+            };
+            try {
+                WebSocket ws = client.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5)).buildAsync(uri, listener).get(10, TimeUnit.SECONDS);
+                if (everConnected) {
+                    reconnects.incrementAndGet();
+                }
+                everConnected = true;
+                attempt = 0;
+                closed.get();
+                ws.abort();
+            } catch (InterruptedException e) {
+                return;
+            } catch (Exception e) {
+                failures.incrementAndGet();
+            }
+            serverOf.remove(idx);
+            // full-jitter exponential backoff, same as live.js
+            long delay = (long) (ThreadLocalRandom.current().nextDouble() * Math.min(8000, 500 * Math.pow(2, attempt)));
+            attempt++;
+            try {
+                Thread.sleep(delay);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ flood
+
+    static void flood(Args a) {
+        String url = required(a, "url");
+        int rps = a.getInt("rps", 50);
+        int durationS = a.getInt("duration-s", 10);
+        if (rps < 1 || durationS < 1) {
+            throw new IllegalArgumentException("--rps and --duration-s must be positive");
+        }
+        URI uri = URI.create(url);
+        ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
+        HttpClient client = httpClient(5000, exec);
+        LongAdder sent = new LongAdder();
+        LongAdder ok = new LongAdder();
+        LongAdder limited = new LongAdder();
+        LongAdder other = new LongAdder();
+        LongAdder tSent = new LongAdder();
+        LongAdder tOk = new LongAdder();
+        LongAdder tLimited = new LongAdder();
+        LongAdder tOther = new LongAdder();
+        System.out.printf("Flooding %s at %d req/s for %d s%n", url, rps, durationS);
+        long start = System.nanoTime();
+        long intervalNanos = 1_000_000_000L / rps;
+        long total = (long) rps * durationS;
+        Thread reporter = Thread.ofVirtual().start(() -> {
+            int t = 0;
+            try {
+                while (true) {
+                    Thread.sleep(1000);
+                    t++;
+                    System.out.printf("t=%ds sent=%d 2xx=%d 429=%d other=%d%n", t, sent.sumThenReset(), ok.sumThenReset(), limited.sumThenReset(),
+                            other.sumThenReset());
+                }
+            } catch (InterruptedException ignored) {
+                // done
+            }
+        });
+        List<CompletableFuture<?>> inflight = new ArrayList<>();
+        for (long i = 0; i < total; i++) {
+            long due = start + i * intervalNanos;
+            long wait = due - System.nanoTime();
+            if (wait > 0) {
+                try {
+                    TimeUnit.NANOSECONDS.sleep(wait);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            sent.increment();
+            tSent.increment();
+            HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();
+            inflight.add(client.sendAsync(req, HttpResponse.BodyHandlers.discarding()).handle((resp, err) -> {
+                if (err != null) {
+                    other.increment();
+                    tOther.increment();
+                } else if (resp.statusCode() == 429) {
+                    limited.increment();
+                    tLimited.increment();
+                } else if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                    ok.increment();
+                    tOk.increment();
+                } else {
+                    other.increment();
+                    tOther.increment();
+                }
+                return null;
+            }));
+        }
+        CompletableFuture.allOf(inflight.toArray(new CompletableFuture[0])).orTimeout(10, TimeUnit.SECONDS).exceptionally(e -> null).join();
+        try {
+            Thread.sleep(1000 - ((System.nanoTime() - start) / 1_000_000L) % 1000);
+        } catch (InterruptedException ignored) {
+            // ignore
+        }
+        reporter.interrupt();
+        System.out.printf("Total: sent=%d 2xx=%d 429=%d other=%d%n", tSent.sum(), tOk.sum(), tLimited.sum(), tOther.sum());
+        exec.shutdownNow();
+    }
+
+    private static String required(Args a, String k) {
+        String v = a.values.get(k);
+        if (v == null) {
+            throw new IllegalArgumentException("--" + k + " is required");
+        }
+        return v;
+    }
+}
