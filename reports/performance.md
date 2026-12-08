@@ -1,4 +1,4 @@
-# Performance report (NFR-02, NFR-03, NFR-04, throughput)
+# Performance report (NFR-01, NFR-02, NFR-03, NFR-04, throughput)
 
 Date: 2026-12-08
 
@@ -85,6 +85,7 @@ LB:     Requests: 2000  ok: 2000  failed: 0  duration: 4.97 s  throughput: 402.2
 
 | NFR | Target | Measured | Result |
 |-----|--------|----------|--------|
+| NFR-01 | >= 1000 concurrent client connections and 500 WebSocket tunnels without errors | 500/500 WS connected (A=166 B=167 C=167, reconnects 0, connectFailures 0) for 90 s while 20000 HTTP requests ran at concurrency 1000 (failed: 0, 200=20000); LB activeConnections peaked at 1500; `/api/snapshot` and GET via 8080 answered in 51/51 probes during (11 while HTTP load ran) and 5/5 after (see "NFR-01 (T-003)") | PASS |
 | NFR-02 | LB p50 overhead <= 5 ms | Re-measured after T-021/T-022 (3 runs): difference 10.2 / 9.1 / 6.4 ms (p50 direct 7.3 / 4.9 / 5.2 ms, via LB 17.5 / 14.0 / 11.6 ms); first measurement 16.7 ms | FAIL |
 | NFR-03 | DOWN and UP detected <= 5 s | DOWN 2.85 / 2.82 / 2.74 s; UP 3.97 / 4.00 / 4.02 s | PASS |
 | NFR-04 | failed: 0 during backend kill/restart | Re-measured after T-021/T-022 (3 runs): failed: 0 of 180262 / 175701 / 182948; first measurement failed: 1 (502=1) of 142505 | PASS |
@@ -235,3 +236,52 @@ run 3: Requests: 182948  ok: 182948  failed: 0  duration: 30.00 s  throughput: 6
 ```
 
 Result: PASS (failed: 0 in all 3 runs). The LB access log over the 3 runs has 33 requests with `attempts=2` (retried on A or C after B was killed, all status 200) and no non-200 status. As in the first measurement, each run sent far more than 20k requests because the card fixes `--duration-s 30`; about 45-47k sockets were in TIME_WAIT at the end of a run, with no failures.
+
+## NFR-01 (T-003)
+
+Target (PROJECT_SPEC §7): >= 1000 concurrent client connections and 500 WebSocket tunnels without errors.
+
+- Date: 2026-12-08 (18:06-18:08), commit `01be027`; fat jars rebuilt with `mvnw.cmd package -DskipTests` before the run.
+- Same machine and environment as above. Real processes on 127.0.0.1. Ports 8080, 8081, 9001-9003 free before the start and after the end; the previous load (T-023) ended about 4 minutes earlier (13 sockets in TIME_WAIT at the start).
+- LB config: `config/lb.json` unchanged (ROUND_ROBIN, `rateLimit.exemptLoopback: true`, which also exempts loopback from `limits.maxConnectionsPerIp` = 100; `maxConnectionsTotal` = 10000).
+
+Processes and load:
+```
+java -jar backend/target/backend.jar --id A --port 9001 --max-concurrent 0     (same for B 9002, C 9003; delay 0)
+java -jar balancer/target/balancer.jar --config config/lb.json
+java -jar loadgen/target/loadgen.jar ws --url ws://127.0.0.1:8080/ws/live --clients 500 --duration-s 90
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:8080/api/info --requests 20000 --concurrency 1000
+```
+Sequence: wait until A, B, C are UP in `/api/snapshot`; start the WS loadgen; once it reports `connected=500` (at t=1 s) start the HTTP loadgen, so both run at the same time (HTTP ran 7.6 s inside the 90 s WS window). Probes with `curl.exe --max-time 5` every ~0.5 s while HTTP ran and every ~2 s until the WS loadgen ended, then 5 probes after both ended: `GET http://127.0.0.1:8081/api/snapshot` and `GET http://127.0.0.1:8080/api/info`.
+
+WS loadgen, first and last lines (all 90 per-second lines are identical apart from `t=`):
+```
+Opening 500 WebSocket clients to ws://127.0.0.1:8080/ws/live
+t=1s connected=500 A=166 B=167 C=167 reconnects=0
+...
+t=89s connected=500 A=166 B=167 C=167 reconnects=0
+t=90s connected=500 A=166 B=167 C=167 reconnects=0
+```
+WS: 500 / 500 connected from t=1 s to the end (A=166, B=167, C=167), reconnects 0, connectFailures 0 (the field is not printed when 0). `connected=500` also held during and right after the HTTP load.
+
+HTTP loadgen output:
+```
+Sending 20000 requests with concurrency 1000 to http://127.0.0.1:8080/api/info
+Requests: 20000  ok: 20000  failed: 0  duration: 7.62 s  throughput: 2624.0 req/s
+Status:     200=20000
+Served by:  A=6667 (33.3%) B=6668 (33.3%) C=6665 (33.3%)
+Latency ms: p50=302.2  p95=853.5  p99=1373.6  max=2285.7
+```
+HTTP: 20000 requests, failed 0, status 200=20000. Both loadgens wrote nothing to stderr.
+
+LB responsiveness (snapshot `totals` and per-backend `activeTunnels` from the probes):
+
+| Phase | `/api/snapshot` answered | GET via 8080 answered (200) | Notes |
+|-------|--------------------------|-----------------------------|-------|
+| during HTTP + WS load | 11 / 11 | 11 / 11 (max 0.21 s) | `activeConnections` 1500 (1000 HTTP + 500 WS), `activeTunnels` 500 (A 166, B 167, C 167) |
+| during WS load only | 40 / 40 | 40 / 40 | `activeConnections` 500, `activeTunnels` 500 |
+| after both ended | 5 / 5 | 5 / 5 (1-24 ms) | `activeConnections` 0, `activeTunnels` 0, all backends UP, `status4xx` 0, `status5xx` 0 |
+
+The LB log (stdout/stderr) has no WARN/SEVERE line and no exception for the run. About 18800 sockets were in TIME_WAIT right after the run (new backend connection per request, D-006); no failures came from it.
+
+Result: PASS. 0 errors in both loadgens, 500 / 500 WS clients connected with no reconnect, and the LB (proxy and admin) kept answering during and after the load. No errors, so no component is suspected. The high HTTP latency (p50 302 ms) is queueing of 1000 concurrent clients on one saturated 6-core machine, not a failure; NFR-01 has no latency target. Production code was not changed; all started processes were stopped.
