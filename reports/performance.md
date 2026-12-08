@@ -85,12 +85,18 @@ LB:     Requests: 2000  ok: 2000  failed: 0  duration: 4.97 s  throughput: 402.2
 
 | NFR | Target | Measured | Result |
 |-----|--------|----------|--------|
-| NFR-02 | LB p50 overhead <= 5 ms | p50 direct 7.2 ms, p50 via LB 23.9 ms, difference 16.7 ms | FAIL |
+| NFR-02 | LB p50 overhead <= 5 ms | Re-measured after T-021/T-022 (3 runs): difference 10.2 / 9.1 / 6.4 ms (p50 direct 7.3 / 4.9 / 5.2 ms, via LB 17.5 / 14.0 / 11.6 ms); first measurement 16.7 ms | FAIL |
 | NFR-03 | DOWN and UP detected <= 5 s | DOWN 2.85 / 2.82 / 2.74 s; UP 3.97 / 4.00 / 4.02 s | PASS |
-| NFR-04 | failed: 0 during backend kill/restart | failed: 1 (502=1) of 142505 | FAIL |
+| NFR-04 | failed: 0 during backend kill/restart | Re-measured after T-021/T-022 (3 runs): failed: 0 of 180262 / 175701 / 182948; first measurement failed: 1 (502=1) of 142505 | PASS |
 | Throughput (reference only) | ~3x | 135.3 req/s direct, 402.2 req/s via LB, ratio 2.97x | informative (about 3x) |
 
 ## Open issues
+
+Status after the re-measurement (see "Re-measurement after fixes" at the end):
+- NFR-02: still FAIL. Difference 16.7 ms -> 10.2 / 9.1 / 6.4 ms in the 3 re-measured runs (target 5 ms); improved by T-022 but not fixed.
+- NFR-04: fixed. failed: 1 (502=1) -> failed: 0 in 3 of 3 runs; 33 requests over the 3 runs were retried on another backend (`attempts=2` in the access log) and answered 200.
+
+First measurement (kept for comparison):
 
 - NFR-02 FAIL (16.7 ms over a 5 ms target). Suspected cause: at concurrency 50 with unlimited backends the LB is the bottleneck (1822 req/s vs 5043 req/s direct), so p50 is dominated by queueing (50 / 1822 req/s is about 27 ms) rather than by per-request overhead. LB, backends and loadgen share one 6-core machine, which also adds CPU contention. A lower-concurrency run would be needed to isolate the pure proxy overhead; not done because the card fixes concurrency 50.
 - NFR-04 FAIL (1 failed request). Suspected cause: the backend process was killed hard while a request was in flight on it; the LB returned 502 for that request instead of retrying on another backend (the response was not an empty-response retry case or the retry did not apply). After this, B was skipped and requests went to A and C with no further failures, and B rejoined after restart. This looks like a retry gap in the LB for in-flight requests on a killed backend; production code was not changed.
@@ -146,3 +152,86 @@ The target stays at 5 ms. After the changes the remaining gap is not LB code wai
 2. A new TCP connection to the backend per request (D-006, pooling is T-017/T-018): backend CPU per request rises from ~0.2 ms (direct, keep-alive) to ~0.5-1.3 ms via the LB, plus the LB's kernel time of ~0.7 ms per request for connect/close.
 3. JIT warm-up of the LB in the measured window: LB CPU per 5000 requests falls from 7.6-8.0 s (runs 1-2) to 3.8 s (run 3), and the difference falls with it (9.9 -> 7.4 ms).
 4. LB-internal time per request from the access log (`ms=` field, head parsed to response flushed, includes the backend round trip): p50 8 ms, p90 18 ms during an LB run, while the backend itself answers in ~6 ms p50 at the same concurrency directly.
+
+## Re-measurement after fixes (T-023)
+
+- Date: 2026-12-08 (NFR-02 17:49-17:55, NFR-04 17:56-18:02)
+- Commit: `64eb62f` (`git rev-parse --short HEAD`), after T-021 (retry when the backend resets) and T-022 (LB overhead)
+- Same machine and environment as above; fat jars rebuilt with `mvnw.cmd package -DskipTests`; `config/lb-demo.json` unchanged; real processes on 127.0.0.1; ports 8080, 8081, 9001-9003 free before the start and after the end. At least 60 s pause between load blocks (TIME_WAIT on Windows).
+
+```
+java version "21.0.12.1" 2026-08-18 LTS
+Java(TM) SE Runtime Environment (build 21.0.12.1+1-LTS-4)
+Java HotSpot(TM) 64-Bit Server VM (build 21.0.12.1+1-LTS-4, mixed mode, sharing)
+```
+
+Processes (started once per NFR, LB stdout/stderr redirected to a file):
+```
+java -jar backend/target/backend.jar --id A --port 9001 --max-concurrent 0     (same for B 9002, C 9003; delay 0)
+java -jar balancer/target/balancer.jar --config config/lb-demo.json
+```
+
+### NFR-02
+
+Each run: one warm-up of 1000 requests per target (discarded), then the measured run; 60 s pause between the direct block and the LB block and between runs.
+```
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:9001/api/info --requests 1000 --concurrency 50   (warm-up, discarded)
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:9001/api/info --requests 5000 --concurrency 50
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:8080/api/info --requests 1000 --concurrency 50   (warm-up, discarded)
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:8080/api/info --requests 5000 --concurrency 50
+```
+
+| Run | p50 direct (ms) | p50 via LB (ms) | difference (ms) | req/s direct | req/s via LB | <= 5 ms |
+|-----|-----------------|-----------------|-----------------|--------------|--------------|---------|
+| 1 | 7.3 | 17.5 | 10.2 | 4747.1 | 2360.0 | no |
+| 2 | 4.9 | 14.0 | 9.1 | 6802.9 | 2815.3 | no |
+| 3 | 5.2 | 11.6 | 6.4 | 6579.5 | 3277.1 | no |
+
+All 6 measured runs: `ok: 5000  failed: 0`, `Status: 200=5000`. Final lines:
+```
+run 1 direct: Requests: 5000  ok: 5000  failed: 0  duration: 1.05 s  throughput: 4747.1 req/s
+              Latency ms: p50=7.3  p95=19.2  p99=68.4  max=150.1
+run 1 LB:     Requests: 5000  ok: 5000  failed: 0  duration: 2.12 s  throughput: 2360.0 req/s
+              Latency ms: p50=17.5  p95=38.7  p99=97.0  max=194.6
+run 2 direct: Requests: 5000  ok: 5000  failed: 0  duration: 0.73 s  throughput: 6802.9 req/s
+              Latency ms: p50=4.9  p95=12.1  p99=36.8  max=146.7
+run 2 LB:     Requests: 5000  ok: 5000  failed: 0  duration: 1.78 s  throughput: 2815.3 req/s
+              Latency ms: p50=14.0  p95=36.2  p99=87.0  max=143.5
+run 3 direct: Requests: 5000  ok: 5000  failed: 0  duration: 0.76 s  throughput: 6579.5 req/s
+              Latency ms: p50=5.2  p95=11.8  p99=25.1  max=139.4
+run 3 LB:     Requests: 5000  ok: 5000  failed: 0  duration: 1.53 s  throughput: 3277.1 req/s
+              Latency ms: p50=11.6  p95=26.0  p99=114.8  max=192.5
+```
+
+Result: FAIL (difference > 5 ms in all 3 runs). Better than the first measurement (16.7 ms) and in the range of the T-022 final runs (9.9 / 9.7 / 7.4 ms). Suspected cause, unchanged from the T-022 analysis: the machine is saturated by LB + 3 backends + loadgen at concurrency 50, a new backend TCP connection per request (D-006; about 6100 sockets in TIME_WAIT after each LB block), and LB JIT warm-up (the difference shrinks run by run: 10.2 -> 9.1 -> 6.4 ms while LB req/s rises 2360 -> 3277). Production code was not changed.
+
+### NFR-04
+
+Per run: wait until A, B, C are UP in `/api/snapshot`, resolve the PID of the java process listening on 9002 before starting, start loadgen, `Stop-Process -Id <pid> -Force` at ~10 s, restart B at ~20 s (`java -jar backend/target/backend.jar --id B --port 9002 --max-concurrent 0`), wait for loadgen to exit. Times are measured from the loadgen launch. 60 s pause between runs.
+```
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:8080/api/info --duration-s 30 --concurrency 10
+```
+
+| Run | B killed at (s) | B restarted at (s) | Requests | ok | failed | Status |
+|-----|-----------------|--------------------|----------|----|--------|--------|
+| 1 | 10.1 | 20.0 | 180262 | 180262 | 0 | 200=180262 |
+| 2 | 10.0 | 20.1 | 175701 | 175701 | 0 | 200=175701 |
+| 3 | 10.0 | 20.0 | 182948 | 182948 | 0 | 200=182948 |
+
+Final lines:
+```
+run 1: Requests: 180262  ok: 180262  failed: 0  duration: 30.00 s  throughput: 6008.5 req/s
+       Status:     200=180262
+       Served by:  A=76134 (42.2%) B=27995 (15.5%) C=76133 (42.2%)
+       Latency ms: p50=1.3  p95=3.2  p99=6.9  max=123.0
+run 2: Requests: 175701  ok: 175701  failed: 0  duration: 30.00 s  throughput: 5856.4 req/s
+       Status:     200=175701
+       Served by:  A=72955 (41.5%) B=29792 (17.0%) C=72954 (41.5%)
+       Latency ms: p50=1.5  p95=2.9  p99=5.9  max=113.4
+run 3: Requests: 182948  ok: 182948  failed: 0  duration: 30.00 s  throughput: 6097.9 req/s
+       Status:     200=182948
+       Served by:  A=75348 (41.2%) B=32251 (17.6%) C=75349 (41.2%)
+       Latency ms: p50=1.4  p95=2.6  p99=4.8  max=109.5
+```
+
+Result: PASS (failed: 0 in all 3 runs). The LB access log over the 3 runs has 33 requests with `attempts=2` (retried on A or C after B was killed, all status 200) and no non-200 status. As in the first measurement, each run sent far more than 20k requests because the card fixes `--duration-s 30`; about 45-47k sockets were in TIME_WAIT at the end of a run, with no failures.
