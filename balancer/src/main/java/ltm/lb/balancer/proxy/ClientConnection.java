@@ -1,6 +1,5 @@
 package ltm.lb.balancer.proxy;
 
-import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.EOFException;
 import java.io.FilterOutputStream;
@@ -62,7 +61,7 @@ public final class ClientConnection implements Runnable {
     public void run() {
         try {
             socket.setTcpNoDelay(true);
-            in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
+            in = new SocketBufferedInputStream(socket.getInputStream(), 16 * 1024);
             out = new TrackingOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16 * 1024));
             boolean keepAlive = true;
             while (keepAlive) {
@@ -228,7 +227,7 @@ public final class ClientConnection implements Runnable {
 
     private ExchangeOutcome exchange(HttpRequestHead head, BodyFraming reqFraming, String rid, Backend b, Socket bs, boolean websocket,
                                      boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts) throws IOException {
-        InputStream bin = new BufferedInputStream(bs.getInputStream(), 16 * 1024);
+        InputStream bin = new SocketBufferedInputStream(bs.getInputStream(), 16 * 1024);
         // tracked so a failed write to the backend can be told apart from the client failing to send its body
         TrackingOutputStream bout = new TrackingOutputStream(new BufferedOutputStream(bs.getOutputStream(), 16 * 1024));
         b.totalRequests().increment();
@@ -461,6 +460,92 @@ public final class ClientConnection implements Runnable {
             b.latency().record((System.nanoTime() - startNanos) / 1e6);
         }
         ctx.accessLog.request(rid, ip, head.requestLine(), b == null ? null : b.id(), status, Math.max(0, bytes), ms, attempts);
+    }
+
+    /**
+     * Buffered input for one socket, read by one thread at a time. Unlike {@link java.io.BufferedInputStream},
+     * {@link #available()} answers from the buffer when it holds data instead of always asking the socket: the head
+     * reader calls {@code available()} before every byte, which with {@code BufferedInputStream} costs one socket
+     * {@code ioctl} (plus the socket lock) per head byte. Not synchronized (no monitor held around socket reads).
+     */
+    public static final class SocketBufferedInputStream extends InputStream {
+        private final InputStream in;
+        private final byte[] buf;
+        private int pos;
+        private int count;
+
+        public SocketBufferedInputStream(InputStream in, int size) {
+            this.in = in;
+            this.buf = new byte[size];
+        }
+
+        private int fill() throws IOException {
+            pos = 0;
+            count = 0;
+            int n;
+            do {
+                n = in.read(buf, 0, buf.length); // blocking read never returns 0 for len > 0; loop just in case
+            } while (n == 0);
+            if (n > 0) {
+                count = n;
+            }
+            return n;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (pos >= count && fill() <= 0) {
+                return -1;
+            }
+            return buf[pos++] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            java.util.Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
+                return 0;
+            }
+            int avail = count - pos;
+            if (avail <= 0) {
+                if (len >= buf.length) {
+                    return in.read(b, off, len); // large read: bypass the buffer
+                }
+                if (fill() <= 0) {
+                    return -1;
+                }
+                avail = count;
+            }
+            int n = Math.min(avail, len);
+            System.arraycopy(buf, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            if (n <= 0) {
+                return 0;
+            }
+            int avail = count - pos;
+            if (avail > 0) {
+                int k = (int) Math.min(avail, n);
+                pos += k;
+                return k;
+            }
+            return in.skip(n);
+        }
+
+        @Override
+        public int available() throws IOException {
+            int avail = count - pos;
+            return avail > 0 ? avail : in.available();
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
     }
 
     /** Output stream that remembers whether a write to the client failed (client abort vs backend failure). */
