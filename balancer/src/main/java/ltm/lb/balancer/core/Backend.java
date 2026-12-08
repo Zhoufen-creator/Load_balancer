@@ -1,0 +1,137 @@
+package ltm.lb.balancer.core;
+
+import java.io.Closeable;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
+
+import ltm.lb.balancer.metrics.LatencyEwma;
+import ltm.lb.common.util.IoUtil;
+
+/** One backend server: identity, health status and live counters. Thread-safe. */
+public final class Backend {
+    /** Last health probe result. */
+    public record Probe(boolean ok, long ms, long atMillis, String error) {
+    }
+
+    private final String id;
+    private final String host;
+    private final int port;
+    private volatile int weight;
+    private volatile BackendStatus status = BackendStatus.UNKNOWN;
+    private volatile Probe lastProbe;
+    private final AtomicInteger activeRequests = new AtomicInteger();
+    private final AtomicInteger activeTunnels = new AtomicInteger();
+    private final LongAdder totalRequests = new LongAdder();
+    private final LongAdder failures = new LongAdder();
+    private final LatencyEwma latency = new LatencyEwma(0.2);
+    private final Set<Closeable> tunnels = ConcurrentHashMap.newKeySet();
+    private volatile Runnable passiveFailureListener = () -> { };
+
+    public Backend(String id, String host, int port, int weight) {
+        this.id = id;
+        this.host = host;
+        this.port = port;
+        this.weight = weight;
+    }
+
+    public String id() {
+        return id;
+    }
+
+    public String host() {
+        return host;
+    }
+
+    public int port() {
+        return port;
+    }
+
+    public int weight() {
+        return weight;
+    }
+
+    public void weight(int w) {
+        this.weight = w;
+    }
+
+    public BackendStatus status() {
+        return status;
+    }
+
+    public void status(BackendStatus s) {
+        this.status = s;
+    }
+
+    public boolean isUp() {
+        return status == BackendStatus.UP;
+    }
+
+    public Probe lastProbe() {
+        return lastProbe;
+    }
+
+    public void lastProbe(Probe p) {
+        this.lastProbe = p;
+    }
+
+    public AtomicInteger activeRequests() {
+        return activeRequests;
+    }
+
+    public AtomicInteger activeTunnels() {
+        return activeTunnels;
+    }
+
+    /** Load used by LEAST_CONNECTIONS. */
+    public int load() {
+        return activeRequests.get() + activeTunnels.get();
+    }
+
+    public LongAdder totalRequests() {
+        return totalRequests;
+    }
+
+    public LongAdder failures() {
+        return failures;
+    }
+
+    public LatencyEwma latency() {
+        return latency;
+    }
+
+    public void registerTunnel(Closeable t) {
+        tunnels.add(t);
+    }
+
+    public void unregisterTunnel(Closeable t) {
+        tunnels.remove(t);
+    }
+
+    /** Close every tunnel to this backend; returns how many were closed. */
+    public int closeAllTunnels() {
+        int n = 0;
+        for (Closeable t : tunnels) {
+            IoUtil.closeQuietly(t);
+            tunnels.remove(t);
+            n++;
+        }
+        return n;
+    }
+
+    public void onPassiveFailure(Runnable r) {
+        this.passiveFailureListener = r;
+    }
+
+    /** Data-path connect failure / pre-response EOF: counts a failure and asks for an immediate probe. */
+    public void recordPassiveFailure() {
+        failures.increment();
+        passiveFailureListener.run();
+    }
+
+    @Override
+    public String toString() {
+        return id + "(" + host + ":" + port + ")";
+    }
+}

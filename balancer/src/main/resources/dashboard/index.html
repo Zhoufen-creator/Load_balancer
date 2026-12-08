@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LTM Load Balancer — Dashboard</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span id="conn" class="conn off" title="Dashboard WebSocket">●</span>
+    <h1>LTM Load Balancer</h1>
+    <span id="uptime" class="muted"></span>
+  </div>
+  <div class="controls">
+    <label>Algorithm
+      <select id="algorithm"></select>
+    </label>
+  </div>
+</header>
+
+<section class="totals" id="totals">
+  <div class="stat"><div class="v" id="t-rps">0</div><div class="k">req/s</div></div>
+  <div class="stat"><div class="v" id="t-requests">0</div><div class="k">requests</div></div>
+  <div class="stat"><div class="v" id="t-conns">0</div><div class="k">active connections</div></div>
+  <div class="stat"><div class="v" id="t-active">0</div><div class="k">active requests</div></div>
+  <div class="stat"><div class="v" id="t-tunnels">0</div><div class="k">WebSocket clients</div></div>
+  <div class="stat"><div class="v" id="t-limited">0</div><div class="k">rate-limited</div></div>
+  <div class="stat"><div class="v" id="t-retries">0</div><div class="k">retries</div></div>
+  <div class="stat bad"><div class="v" id="t-5xx">0</div><div class="k">5xx</div></div>
+</section>
+
+<main class="layout">
+  <section>
+    <h2>Backends</h2>
+    <div id="backends" class="backends"></div>
+  </section>
+  <aside>
+    <h2>Rate limit</h2>
+    <div class="card rl">
+      <label><input type="checkbox" id="rl-enabled"> enabled</label>
+      <label><input type="checkbox" id="rl-exempt"> loopback exempt</label>
+      <label>burst <input type="number" id="rl-capacity" min="1" step="1"></label>
+      <label>refill/s <input type="number" id="rl-refill" min="0.1" step="0.5"></label>
+      <button id="rl-apply">Apply</button>
+      <div id="rl-top" class="muted small"></div>
+    </div>
+    <h2>Events</h2>
+    <ol id="events" class="events"></ol>
+  </aside>
+</main>
+<div id="toast" class="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
