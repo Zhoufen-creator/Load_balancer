@@ -229,7 +229,8 @@ public final class ClientConnection implements Runnable {
     private ExchangeOutcome exchange(HttpRequestHead head, BodyFraming reqFraming, String rid, Backend b, Socket bs, boolean websocket,
                                      boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts) throws IOException {
         InputStream bin = new BufferedInputStream(bs.getInputStream(), 16 * 1024);
-        OutputStream bout = new BufferedOutputStream(bs.getOutputStream(), 16 * 1024);
+        // tracked so a failed write to the backend can be told apart from the client failing to send its body
+        TrackingOutputStream bout = new TrackingOutputStream(new BufferedOutputStream(bs.getOutputStream(), 16 * 1024));
         b.totalRequests().increment();
 
         // 2. forward request head + body
@@ -251,11 +252,26 @@ public final class ClientConnection implements Runnable {
             sendErrorAndClose(413, e.getMessage(), rid, false);
             return new ExchangeOutcome(false, false, continueSent);
         } catch (IOException e) {
-            // either the client stopped sending its body, or the backend went away while we were writing
-            b.failures().increment();
+            // Without a body nothing is read from the client here, so the failure is the backend's; with a body,
+            // only a failed write to the backend socket counts against the backend.
+            boolean backendSide = !reqFraming.hasBody() || bout.failed;
+            if (!backendSide) {
+                return clientBodyFailed(head, rid, e, startNanos, b, attempts, continueSent);
+            }
+            // backend reset / closed before sending any response byte: same rule as EOF on the response head (§5 step 9)
+            LOG.fine("forwarding request to " + b + " failed: " + e);
+            b.recordPassiveFailure();
+            if (mayRetryEmpty && !websocket) {
+                return new ExchangeOutcome(false, true, continueSent);
+            }
             finishLocal(head, rid, 502, startNanos, b, attempts);
-            sendErrorAndClose(502, "failed to forward request to backend " + b.id(), rid, false);
-            return new ExchangeOutcome(false, false, continueSent);
+            if (reqFraming.hasBody()) {
+                // the rest of the client's body may still be unread: the connection cannot be reused
+                sendErrorAndClose(502, "failed to forward request to backend " + b.id(), rid, true);
+                return new ExchangeOutcome(false, false, continueSent);
+            }
+            return new ExchangeOutcome(sendError(502, "failed to forward request to backend " + b.id(), rid, !clientKeepAlive(head))
+                    && clientKeepAlive(head), false, continueSent);
         }
 
         // 3. read response head(s)
@@ -363,6 +379,32 @@ public final class ClientConnection implements Runnable {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** The client failed while its request body was being forwarded: not a backend failure (ARCHITECTURE §8). */
+    private ExchangeOutcome clientBodyFailed(HttpRequestHead head, String rid, IOException e, long startNanos, Backend b, int attempts,
+                                             boolean continueSent) {
+        LOG.fine("client " + ip + " failed while sending its request body: " + e);
+        int status;
+        String detail;
+        if (e instanceof HttpParseException pe) {
+            status = pe.status();
+            detail = pe.getMessage();
+        } else if (e instanceof SocketTimeoutException) {
+            status = 408;
+            detail = "request body not received within " + cfg.timeouts.clientIdleMs + " ms";
+        } else {
+            ctx.metrics.clientAborts.increment();
+            status = 400;
+            detail = "incomplete request body";
+        }
+        finishLocal(head, rid, status, startNanos, b, attempts);
+        if (out.failed) {
+            IoUtil.closeQuietly(socket);
+        } else {
+            sendErrorAndClose(status, detail, rid, true);
+        }
+        return new ExchangeOutcome(false, false, continueSent);
+    }
 
     private boolean clientKeepAlive(HttpRequestHead head) {
         if (ctx.shuttingDown() || served >= cfg.limits.maxRequestsPerConnection) {
