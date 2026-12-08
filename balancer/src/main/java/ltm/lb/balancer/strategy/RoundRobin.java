@@ -2,20 +2,21 @@ package ltm.lb.balancer.strategy;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.RequestContext;
 
 public final class RoundRobin implements LoadBalancingStrategy {
-    private final AtomicInteger counter;
+    /** long counter: never overflows in practice, so the rotation never skips or repeats. */
+    private final AtomicLong counter;
 
     public RoundRobin() {
         this(0);
     }
 
-    public RoundRobin(int start) {
-        this.counter = new AtomicInteger(start);
+    public RoundRobin(long start) {
+        this.counter = new AtomicLong(start);
     }
 
     @Override
@@ -29,6 +30,6 @@ public final class RoundRobin implements LoadBalancingStrategy {
         if (n == 0) {
             return Optional.empty();
         }
-        return Optional.of(candidates.get(Math.floorMod(counter.getAndIncrement(), n)));
+        return Optional.of(candidates.get((int) Math.floorMod(counter.getAndIncrement(), (long) n)));
     }
 }
