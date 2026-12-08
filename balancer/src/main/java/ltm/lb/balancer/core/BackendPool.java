@@ -44,11 +44,11 @@ public final class BackendPool {
         return strategy.getAndSet(s);
     }
 
-    /** UP backends in config order. */
+    /** UP, non-draining backends in config order. */
     public List<Backend> eligible() {
         List<Backend> out = new ArrayList<>(backends.size());
         for (Backend b : backends) {
-            if (b.isUp()) {
+            if (b.isUp() && !b.draining()) {
                 out.add(b);
             }
         }

@@ -20,6 +20,7 @@ public final class Backend {
     private final int port;
     private volatile int weight;
     private volatile BackendStatus status = BackendStatus.UNKNOWN;
+    private volatile boolean draining;
     private volatile Probe lastProbe;
     private final AtomicInteger activeRequests = new AtomicInteger();
     private final AtomicInteger activeTunnels = new AtomicInteger();
@@ -62,6 +63,15 @@ public final class Backend {
 
     public void status(BackendStatus s) {
         this.status = s;
+    }
+
+    /** Admin flag: a draining backend receives no new requests or tunnels; health status is unaffected. */
+    public boolean draining() {
+        return draining;
+    }
+
+    public void draining(boolean d) {
+        this.draining = d;
     }
 
     public boolean isUp() {

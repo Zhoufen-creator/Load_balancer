@@ -60,7 +60,9 @@ public final class CommandHandler {
                 case "set_weight" -> setWeight(params);
                 case "set_rate_limit" -> setRateLimit(params);
                 case "close_tunnels" -> closeTunnels(params);
-                case "drain", "undrain", "add_backend", "remove_backend" ->
+                case "drain" -> setDraining(params, true);
+                case "undrain" -> setDraining(params, false);
+                case "add_backend", "remove_backend" ->
                         throw new CommandError("NOT_SUPPORTED", "'" + action + "' is an Ext 2 feature that is not built");
                 default -> throw new CommandError("UNKNOWN_ACTION", "unknown action '" + action + "'");
             };
@@ -184,6 +186,26 @@ public final class CommandHandler {
         events.emit("INFO", "RATE_LIMIT_CHANGED", null, "Rate limit: " + (enabled ? capacity + " burst, " + refill + "/s"
                 + (exempt ? ", loopback exempt" : ", loopback limited") : "disabled"), d);
         return new LinkedHashMap<>(d);
+    }
+
+    private Map<String, Object> setDraining(JsonObject p, boolean draining) throws CommandError {
+        Backend b = backend(p);
+        boolean changed;
+        synchronized (this) {
+            changed = b.draining() != draining;
+            b.draining(draining);
+        }
+        if (changed) {
+            pool.topologyChanged();
+            LOG.info("backend " + b.id() + (draining ? " draining" : " undrained"));
+            events.emit("INFO", draining ? "BACKEND_DRAINING" : "BACKEND_UNDRAINED", b.id(),
+                    draining ? "Backend " + b.id() + " is draining: no new requests" : "Backend " + b.id() + " is back in rotation",
+                    new LinkedHashMap<>());
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("backendId", b.id());
+        r.put("draining", draining);
+        return r;
     }
 
     private Map<String, Object> closeTunnels(JsonObject p) throws CommandError {

@@ -66,7 +66,7 @@ public final class SnapshotBuilder {
             bm.put("port", b.port());
             bm.put("weight", b.weight());
             bm.put("status", b.status().name());
-            bm.put("draining", false);
+            bm.put("draining", b.draining());
             bm.put("activeRequests", b.activeRequests().get());
             bm.put("activeTunnels", b.activeTunnels().get());
             long tr = b.totalRequests().sum();
