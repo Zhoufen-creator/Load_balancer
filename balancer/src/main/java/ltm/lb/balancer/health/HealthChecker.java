@@ -34,12 +34,36 @@ public final class HealthChecker {
         for (Backend b : pool.all()) {
             attach(b);
         }
+        pool.addListener(new BackendPool.Listener() {
+            @Override
+            public void added(Backend b) {
+                attach(b);
+                probeNow(b);
+            }
+
+            @Override
+            public void removed(Backend b) {
+                detach(b);
+            }
+        });
     }
 
     private void attach(Backend b) {
         machines.computeIfAbsent(b.id(), k -> new HealthStateMachine(healthyThreshold, unhealthyThreshold));
         inFlight.computeIfAbsent(b.id(), k -> new AtomicBoolean());
         b.onPassiveFailure(() -> probeNow(b));
+    }
+
+    /** Forget a removed backend: drop its state machine so a later backend with the same id starts UNKNOWN. */
+    private void detach(Backend b) {
+        b.onPassiveFailure(() -> { });
+        machines.remove(b.id());
+        inFlight.remove(b.id());
+    }
+
+    /** True if this exact instance is still in the pool (removed backends are never probed or updated). */
+    private boolean inPool(Backend b) {
+        return pool.find(b.id()).orElse(null) == b;
     }
 
     /** One round: one virtual thread per backend (scheduler thread only dispatches). */
@@ -54,7 +78,7 @@ public final class HealthChecker {
 
     /** Start a probe unless one is already in flight for this backend. */
     public void probeNow(Backend b) {
-        if (stopped) {
+        if (stopped || !inPool(b)) {
             return;
         }
         AtomicBoolean flag = inFlight.computeIfAbsent(b.id(), k -> new AtomicBoolean());
@@ -88,6 +112,9 @@ public final class HealthChecker {
     }
 
     void apply(Backend b, HealthProbe.Result r) {
+        if (!inPool(b)) {
+            return;
+        }
         b.lastProbe(new Backend.Probe(r.ok(), r.ms(), System.currentTimeMillis(), r.error()));
         HealthStateMachine m = machines.computeIfAbsent(b.id(), k -> new HealthStateMachine(healthyThreshold, unhealthyThreshold));
         BackendStatus before = m.status();

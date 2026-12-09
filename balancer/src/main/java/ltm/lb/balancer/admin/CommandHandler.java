@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -18,6 +19,7 @@ import ltm.lb.balancer.strategy.Strategies;
 /** Validates and applies dashboard commands (API.md §3.4); returns the ack message. */
 public final class CommandHandler {
     private static final Logger LOG = Logger.getLogger(CommandHandler.class.getName());
+    private static final Pattern BACKEND_ID = Pattern.compile("[A-Za-z0-9_-]{1,16}");
 
     private final BackendPool pool;
     private final RateLimiter rateLimiter;
@@ -62,8 +64,8 @@ public final class CommandHandler {
                 case "close_tunnels" -> closeTunnels(params);
                 case "drain" -> setDraining(params, true);
                 case "undrain" -> setDraining(params, false);
-                case "add_backend", "remove_backend" ->
-                        throw new CommandError("NOT_SUPPORTED", "'" + action + "' is an Ext 2 feature that is not built");
+                case "add_backend" -> addBackend(params);
+                case "remove_backend" -> removeBackend(params);
                 default -> throw new CommandError("UNKNOWN_ACTION", "unknown action '" + action + "'");
             };
             Map<String, Object> ack = new LinkedHashMap<>();
@@ -189,7 +191,10 @@ public final class CommandHandler {
     }
 
     private Map<String, Object> setDraining(JsonObject p, boolean draining) throws CommandError {
-        Backend b = backend(p);
+        return setDraining(backend(p), draining);
+    }
+
+    private Map<String, Object> setDraining(Backend b, boolean draining) {
         boolean changed;
         synchronized (this) {
             changed = b.draining() != draining;
@@ -206,6 +211,82 @@ public final class CommandHandler {
         r.put("backendId", b.id());
         r.put("draining", draining);
         return r;
+    }
+
+    /** add_backend (FR-31): in-memory only, never written back to the config file (ARCHITECTURE §14). */
+    private Map<String, Object> addBackend(JsonObject p) throws CommandError {
+        for (String f : new String[] {"id", "host", "port"}) {
+            if (!p.has(f) || p.get(f).isJsonNull()) {
+                throw new CommandError("BAD_REQUEST", "params." + f + " is required");
+            }
+        }
+        String id = str(p.get("id"));
+        if (id == null || !BACKEND_ID.matcher(id).matches()) {
+            throw new CommandError("INVALID_VALUE", "id must match [A-Za-z0-9_-]{1,16}");
+        }
+        String host = str(p.get("host"));
+        if (host == null || host.isBlank()) {
+            throw new CommandError("INVALID_VALUE", "host must be a non-empty string");
+        }
+        host = host.trim();
+        int port = intIn(p.get("port"), "port", 1, 65535);
+        int weight = p.has("weight") && !p.get("weight").isJsonNull() ? intIn(p.get("weight"), "weight", 1, 100) : 1;
+
+        Backend nb = new Backend(id, host, port, weight);
+        Optional<Backend> existing = pool.addIfAbsent(nb);
+        Backend b = nb;
+        if (existing.isPresent()) {
+            b = existing.get();
+            if (!b.host().equals(host) || b.port() != port) {
+                throw new CommandError("CONFLICT", "Backend '" + id + "' already exists at " + b.host() + ":" + b.port());
+            }
+        } else {
+            LOG.info("backend " + id + " registered at " + host + ":" + port + " (weight " + weight + ")");
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("host", host);
+            d.put("port", port);
+            d.put("weight", weight);
+            events.emit("INFO", "BACKEND_REGISTERED", id, "Backend " + id + " registered at " + host + ":" + port, d);
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("backendId", b.id());
+        r.put("host", b.host());
+        r.put("port", b.port());
+        r.put("weight", b.weight());
+        r.put("status", b.status().name());
+        return r;
+    }
+
+    /** remove_backend (FR-31): drain now, the LoadBalancer sweep removes it once idle. */
+    private Map<String, Object> removeBackend(JsonObject p) throws CommandError {
+        Backend b = backend(p);
+        setDraining(b, true);
+        boolean scheduled = pool.markForRemoval(b);
+        if (scheduled) {
+            LOG.info("backend " + b.id() + " scheduled for removal when idle");
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("backendId", b.id());
+        r.put("draining", true);
+        r.put("pendingRemoval", true);
+        return r;
+    }
+
+    private static int intIn(JsonElement e, String name, int min, int max) throws CommandError {
+        String msg = name + " must be an integer " + min + ".." + max;
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+            throw new CommandError("INVALID_VALUE", msg);
+        }
+        double d;
+        try {
+            d = e.getAsDouble();
+        } catch (NumberFormatException ex) {
+            throw new CommandError("INVALID_VALUE", msg);
+        }
+        if (d != Math.rint(d) || d < min || d > max) {
+            throw new CommandError("INVALID_VALUE", msg + " (got " + e.getAsString() + ")");
+        }
+        return (int) d;
     }
 
     private Map<String, Object> closeTunnels(JsonObject p) throws CommandError {

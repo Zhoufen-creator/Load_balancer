@@ -18,6 +18,7 @@ import ltm.lb.balancer.admin.SnapshotBuilder;
 import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
+import ltm.lb.balancer.core.EventSink;
 import ltm.lb.balancer.core.Router;
 import ltm.lb.balancer.health.HealthChecker;
 import ltm.lb.balancer.health.HealthProbe;
@@ -36,6 +37,7 @@ import ltm.lb.common.util.Ids;
 public final class LoadBalancer {
     private static final Logger LOG = Logger.getLogger(LoadBalancer.class.getName());
     private static final long RATE_WINDOW_SEC = 5;
+    private static final long REMOVAL_SWEEP_MS = 250;
 
     private final LbConfig cfg;
     private final Clock clock;
@@ -93,6 +95,7 @@ public final class LoadBalancer {
         schedule(() -> rateLimiter.evictIdle(120_000), 60_000, 60_000);
         schedule(this::rateLimitWindow, RATE_WINDOW_SEC * 1000, RATE_WINDOW_SEC * 1000);
         schedule(() -> hub.pingAll(20_000, 10_000), 5_000, 5_000);
+        schedule(() -> removeIdleBackends(pool, hub), REMOVAL_SWEEP_MS, REMOVAL_SWEEP_MS);
         admin.start(cfg.admin.host, cfg.admin.port);
         proxy.start(cfg.listen.host, cfg.listen.port);
         return this;
@@ -106,6 +109,20 @@ public final class LoadBalancer {
                 LOG.log(Level.WARNING, "scheduled task failed", e);
             }
         }, initialMs, periodMs, TimeUnit.MILLISECONDS);
+    }
+
+    /** remove_backend sweep (FR-31): drop backends scheduled for removal once they have no requests or tunnels. */
+    static List<Backend> removeIdleBackends(BackendPool pool, EventSink events) {
+        List<Backend> removed = pool.removeIdle();
+        for (Backend b : removed) {
+            LOG.info("backend " + b.id() + " removed (" + b.host() + ":" + b.port() + ")");
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("host", b.host());
+            d.put("port", b.port());
+            d.put("weight", b.weight());
+            events.emit("INFO", "BACKEND_REMOVED", b.id(), "Backend " + b.id() + " removed from the pool", d);
+        }
+        return removed;
     }
 
     private void rateLimitWindow() {
