@@ -10,7 +10,7 @@
   var token = new URLSearchParams(location.search).get('token');
 
   function connect() {
-    var url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/admin' + (token ? '?token=' + encodeURIComponent(token) : '');
+    var url = (location.protocol.indexOf('https') === 0 ? 'wss://' : 'ws://') + location.host + '/ws/admin' + (token ? '?token=' + encodeURIComponent(token) : '');
     ws = new WebSocket(url);
     ws.onopen = function () { attempt = 0; $('conn').className = 'conn on'; };
     ws.onclose = function () {
@@ -85,7 +85,10 @@
       var head = el('div', 'head');
       c.id = el('span', 'id', b.id); c.id.style.color = COLORS[b.id] || '#1d2330';
       c.badge = el('span', 'badge');
-      head.appendChild(c.id); head.appendChild(c.badge);
+      c.drainBadge = el('span', 'badge DRAINING', 'DRAINING'); c.drainBadge.style.display = 'none';
+      var badges = el('span', 'badges');
+      badges.appendChild(c.drainBadge); badges.appendChild(c.badge);
+      head.appendChild(c.id); head.appendChild(badges);
       c.root.appendChild(head);
       c.addr = el('div', 'addr'); c.root.appendChild(c.addr);
       c.kv = el('div', 'kv'); c.root.appendChild(c.kv);
@@ -109,12 +112,21 @@
       ct.onclick = function () { send('close_tunnels', { backendId: b.id }, 'close tunnels of ' + b.id); };
       w.appendChild(ct);
       c.root.appendChild(w);
+      c.drainBtn = el('button', 'secondary drain', 'Drain');
+      c.drainBtn.onclick = function () {
+        var action = c.draining ? 'undrain' : 'drain';
+        send(action, { backendId: b.id }, action + ' ' + b.id);
+      };
+      c.root.appendChild(c.drainBtn);
       c.probe = el('div', 'probe'); c.root.appendChild(c.probe);
       cards[b.id] = c;
       $('backends').appendChild(c.root);
     }
-    c.root.className = 'card ' + b.status;
+    c.draining = b.draining === true;
+    c.root.className = 'card ' + b.status + (c.draining ? ' draining' : '');
     c.badge.className = 'badge ' + b.status; c.badge.textContent = b.status;
+    c.drainBadge.style.display = c.draining ? '' : 'none';
+    c.drainBtn.textContent = c.draining ? 'Undrain' : 'Drain';
     c.addr.textContent = b.host + ':' + b.port;
     c.fields.activeRequests.textContent = b.activeRequests;
     c.fields.activeTunnels.textContent = b.activeTunnels;
@@ -152,7 +164,7 @@
   var toastTimer = null;
   function toast(text, err) {
     var t = $('toast'); t.textContent = text; t.className = 'toast show' + (err ? ' err' : '');
-    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; }, 2500);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; }, err ? 6000 : 2500);
   }
 
   connect();
