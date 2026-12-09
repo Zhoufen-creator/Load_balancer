@@ -1,17 +1,23 @@
 package ltm.lb.balancer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
+import com.sun.net.httpserver.HttpServer;
 
 import ltm.lb.balancer.admin.CommandHandler;
 import ltm.lb.balancer.config.ConfigLoader;
@@ -19,6 +25,10 @@ import ltm.lb.balancer.config.ConfigValidator;
 import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
+import ltm.lb.balancer.core.BackendStatus;
+import ltm.lb.balancer.core.EventSink;
+import ltm.lb.balancer.health.HealthChecker;
+import ltm.lb.balancer.health.HealthProbe;
 import ltm.lb.balancer.limit.RateLimiter;
 import ltm.lb.balancer.strategy.RoundRobin;
 import ltm.lb.common.util.FakeClock;
@@ -105,8 +115,9 @@ class ConfigAndCommandsTest {
         assertEquals("INVALID_VALUE", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"set_algorithm\",\"params\":{\"algorithm\":\"RANDOM\"}}")));
         assertEquals("INVALID_VALUE", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"set_rate_limit\",\"params\":{\"capacity\":-1}}")));
         assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"action\":\"set_algorithm\"}")));
-        assertEquals("NOT_SUPPORTED", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"add_backend\",\"params\":{\"backendId\":\"A\"}}")));
-        assertEquals("NOT_SUPPORTED", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"A\"}}")));
+        assertEquals("UNKNOWN_ACTION", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"add_pool\",\"params\":{\"backendId\":\"A\"}}")));
+        assertEquals("UNKNOWN_BACKEND", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"Z\"}}")));
+        assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"remove_backend\",\"params\":{}}")));
         assertEquals("UNKNOWN_BACKEND", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"drain\",\"params\":{\"backendId\":\"Z\"}}")));
         assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"drain\",\"params\":{}}")));
         assertEquals("UNKNOWN_BACKEND", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"undrain\",\"params\":{\"backendId\":\"Z\"}}")));
@@ -168,5 +179,182 @@ class ConfigAndCommandsTest {
         cmd("{\"type\":\"command\",\"id\":\"d-1\",\"action\":\"drain\",\"params\":{\"backendId\":\"A\"}}");
         assertEquals(false, closed[0]);
         assertEquals(ltm.lb.balancer.core.BackendStatus.UNKNOWN, a.status());
+    }
+
+    static String addCmd(String params) {
+        return "{\"type\":\"command\",\"id\":\"a\",\"action\":\"add_backend\",\"params\":" + params + "}";
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void addBackend() {
+        Map<String, Object> ack = cmd(addCmd("{\"id\":\"D\",\"host\":\"127.0.0.1\",\"port\":9004,\"weight\":3}"));
+        assertEquals(true, ack.get("ok"), ack.toString());
+        Map<String, Object> res = (Map<String, Object>) ack.get("result");
+        assertEquals("D", res.get("backendId"));
+        assertEquals("UNKNOWN", res.get("status"));
+        Backend d = pool.find("D").orElseThrow();
+        assertEquals(BackendStatus.UNKNOWN, d.status());
+        assertEquals("127.0.0.1", d.host());
+        assertEquals(9004, d.port());
+        assertEquals(3, d.weight());
+        assertEquals(3, pool.all().size());
+        assertFalse(pool.eligible().contains(d));
+        assertEquals(1, events.size());
+        assertEquals("BACKEND_REGISTERED", events.get(0).kind());
+        assertEquals(Map.of("host", "127.0.0.1", "port", 9004, "weight", 3), events.get(0).data());
+
+        // weight defaults to 1
+        assertEquals(true, cmd(addCmd("{\"id\":\"E_2-x\",\"host\":\"h\",\"port\":1}")).get("ok"));
+        assertEquals(1, pool.find("E_2-x").orElseThrow().weight());
+        assertEquals(2, events.size());
+
+        // same id, host and port: ok, unchanged, no event
+        ack = cmd(addCmd("{\"id\":\"D\",\"host\":\"127.0.0.1\",\"port\":9004,\"weight\":7}"));
+        assertEquals(true, ack.get("ok"), ack.toString());
+        assertEquals(3, pool.find("D").orElseThrow().weight());
+        assertEquals(4, pool.all().size());
+        assertEquals(2, events.size());
+
+        // same id, different host or port: CONFLICT
+        assertEquals("CONFLICT", errCode(cmd(addCmd("{\"id\":\"D\",\"host\":\"127.0.0.2\",\"port\":9004}"))));
+        assertEquals("CONFLICT", errCode(cmd(addCmd("{\"id\":\"D\",\"host\":\"127.0.0.1\",\"port\":9005}"))));
+        assertEquals("CONFLICT", errCode(cmd(addCmd("{\"id\":\"A\",\"host\":\"h\",\"port\":9}"))));
+        assertEquals(4, pool.all().size());
+        assertEquals(2, events.size());
+    }
+
+    @Test
+    void addBackendInvalid() {
+        String[] invalid = {
+            "{\"id\":\"bad id\",\"host\":\"h\",\"port\":9004}",
+            "{\"id\":\"\",\"host\":\"h\",\"port\":9004}",
+            "{\"id\":\"ABCDEFGHIJKLMNOPQ\",\"host\":\"h\",\"port\":9004}",
+            "{\"id\":\"D.1\",\"host\":\"h\",\"port\":9004}",
+            "{\"id\":\"D\",\"host\":\"\",\"port\":9004}",
+            "{\"id\":\"D\",\"host\":\"h\",\"port\":0}",
+            "{\"id\":\"D\",\"host\":\"h\",\"port\":65536}",
+            "{\"id\":\"D\",\"host\":\"h\",\"port\":\"x\"}",
+            "{\"id\":\"D\",\"host\":\"h\",\"port\":9004.5}",
+            "{\"id\":\"D\",\"host\":\"h\",\"port\":9004,\"weight\":0}",
+            "{\"id\":\"D\",\"host\":\"h\",\"port\":9004,\"weight\":101}",
+        };
+        for (String p : invalid) {
+            assertEquals("INVALID_VALUE", errCode(cmd(addCmd(p))), p);
+        }
+        String[] missing = {
+            "{\"host\":\"h\",\"port\":9004}",
+            "{\"id\":\"D\",\"port\":9004}",
+            "{\"id\":\"D\",\"host\":\"h\"}",
+            "{}",
+        };
+        for (String p : missing) {
+            assertEquals("BAD_REQUEST", errCode(cmd(addCmd(p))), p);
+        }
+        // boundaries are accepted
+        assertEquals(true, cmd(addCmd("{\"id\":\"ABCDEFGHIJKLMNOP\",\"host\":\"h\",\"port\":65535,\"weight\":100}")).get("ok"));
+        assertEquals(true, cmd(addCmd("{\"id\":\"q\",\"host\":\"h\",\"port\":1,\"weight\":1}")).get("ok"));
+        assertEquals(4, pool.all().size());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void removeBackendWaitsForIdle() {
+        Backend a = pool.find("A").orElseThrow();
+        a.status(BackendStatus.UP);
+        a.activeRequests().incrementAndGet();
+        a.activeTunnels().incrementAndGet();
+
+        Map<String, Object> ack = cmd("{\"type\":\"command\",\"id\":\"r-1\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"A\"}}");
+        assertEquals(true, ack.get("ok"), ack.toString());
+        assertEquals(true, ((Map<String, Object>) ack.get("result")).get("draining"));
+        assertTrue(a.draining());
+        assertTrue(pool.isPendingRemoval(a));
+        assertFalse(pool.eligible().contains(a));
+        assertEquals(1, events.size());
+        assertEquals("BACKEND_DRAINING", events.get(0).kind());
+
+        // repeated remove: ok, no second BACKEND_DRAINING
+        assertEquals(true, cmd("{\"type\":\"command\",\"id\":\"r-2\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"A\"}}").get("ok"));
+        assertEquals(1, events.size());
+
+        EventSink sink = (l, k, b, m, d) -> events.add(new Ev(k, d));
+        assertTrue(LoadBalancer.removeIdleBackends(pool, sink).isEmpty());
+        assertTrue(pool.all().contains(a));
+        a.activeRequests().decrementAndGet();
+        assertTrue(LoadBalancer.removeIdleBackends(pool, sink).isEmpty());
+        assertTrue(pool.all().contains(a));
+        a.activeTunnels().decrementAndGet();
+        assertEquals(List.of(a), LoadBalancer.removeIdleBackends(pool, sink));
+        assertFalse(pool.all().contains(a));
+        assertTrue(pool.find("A").isEmpty());
+        assertFalse(pool.isPendingRemoval(a));
+        assertEquals(2, events.size());
+        assertEquals("BACKEND_REMOVED", events.get(1).kind());
+        assertEquals(Map.of("host", "h", "port", 1, "weight", 1), events.get(1).data());
+        assertTrue(LoadBalancer.removeIdleBackends(pool, sink).isEmpty());
+        assertEquals(2, events.size());
+
+        assertEquals("UNKNOWN_BACKEND", errCode(cmd("{\"type\":\"command\",\"id\":\"r-3\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"A\"}}")));
+        // id is free again
+        assertEquals(true, cmd(addCmd("{\"id\":\"A\",\"host\":\"other\",\"port\":5}")).get("ok"));
+        assertEquals(BackendStatus.UNKNOWN, pool.find("A").orElseThrow().status());
+        assertFalse(pool.find("A").orElseThrow().draining());
+    }
+
+    @Test
+    void addedBackendIsProbedAndRemovedIsNot() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext("/health", ex -> {
+            hits.incrementAndGet();
+            byte[] body = "ok".getBytes();
+            ex.sendResponseHeaders(200, body.length);
+            try (OutputStream o = ex.getResponseBody()) {
+                o.write(body);
+            } catch (IOException ignored) {
+                // client gone
+            }
+        });
+        srv.start();
+        BackendPool p = new BackendPool("default", List.of(), new RoundRobin());
+        List<Ev> evs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        EventSink sink = (l, k, b, m, d) -> evs.add(new Ev(k, d));
+        HealthChecker hc = new HealthChecker(p, new HealthProbe("/health", 1000), 2, 2, sink);
+        CommandHandler ch = new CommandHandler(p, rl, sink);
+        try {
+            int port = srv.getAddress().getPort();
+            Map<String, Object> ack = ch.handle(Json.parseObject(addCmd("{\"id\":\"N\",\"host\":\"127.0.0.1\",\"port\":" + port + "}")));
+            assertEquals(true, ack.get("ok"), ack.toString());
+            Backend n = p.find("N").orElseThrow();
+            waitFor(() -> n.status() == BackendStatus.UP);
+            assertTrue(hits.get() >= 1);
+            waitFor(() -> evs.stream().anyMatch(e -> e.kind().equals("BACKEND_UP")));
+            assertEquals(List.of(n), p.eligible());
+
+            ch.handle(Json.parseObject("{\"type\":\"command\",\"id\":\"r\",\"action\":\"remove_backend\",\"params\":{\"backendId\":\"N\"}}"));
+            assertEquals(List.of(n), LoadBalancer.removeIdleBackends(p, sink));
+            assertTrue(p.all().isEmpty());
+            Thread.sleep(200);
+            int before = hits.get();
+            hc.runRound();
+            hc.probeNow(n);
+            n.recordPassiveFailure();
+            Thread.sleep(300);
+            assertEquals(before, hits.get());
+        } finally {
+            hc.stop();
+            srv.stop(0);
+        }
+    }
+
+    static void waitFor(java.util.function.BooleanSupplier c) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (!c.getAsBoolean()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("condition not met in 5 s");
+            }
+            Thread.sleep(10);
+        }
     }
 }
