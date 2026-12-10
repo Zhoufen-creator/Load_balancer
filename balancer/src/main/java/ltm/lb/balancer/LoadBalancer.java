@@ -14,6 +14,7 @@ import java.util.logging.Logger;
 import ltm.lb.balancer.admin.AdminServer;
 import ltm.lb.balancer.admin.CommandHandler;
 import ltm.lb.balancer.admin.DashboardHub;
+import ltm.lb.balancer.admin.RegistrationHandler;
 import ltm.lb.balancer.admin.SnapshotBuilder;
 import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
@@ -79,7 +80,7 @@ public final class LoadBalancer {
         this.snapshots = new SnapshotBuilder(pool, metrics, rateLimiter, clock);
         this.commands = new CommandHandler(pool, rateLimiter, hub);
         hub.wire(snapshots, commands);
-        this.admin = new AdminServer(hub, snapshots, cfg.admin.token);
+        this.admin = new AdminServer(hub, snapshots, new RegistrationHandler(commands), cfg.admin.token);
     }
 
     /** Startup order (ARCHITECTURE §15): scheduler → first health round → admin plane → data plane. */

@@ -10,7 +10,7 @@ import ltm.lb.common.util.Json;
 public final class AdminServer {
     private final MiniHttpServer server = new MiniHttpServer("admin");
 
-    public AdminServer(DashboardHub hub, SnapshotBuilder snapshots, String token) {
+    public AdminServer(DashboardHub hub, SnapshotBuilder snapshots, RegistrationHandler registration, String token) {
         if (token != null) {
             server.filter(req -> {
                 String t = req.param("token");
@@ -25,6 +25,7 @@ public final class AdminServer {
         server.route("GET", "/api/snapshot", r -> new Response(200, "application/json; charset=utf-8",
                 Json.toJson(snapshots.build()).getBytes(java.nio.charset.StandardCharsets.UTF_8)).header("Cache-Control", "no-store"));
         server.websocket("/ws/admin", hub);
+        server.websocket("/ws/register", registration);
         server.maxWsMessageBytes(64 * 1024);
     }
 

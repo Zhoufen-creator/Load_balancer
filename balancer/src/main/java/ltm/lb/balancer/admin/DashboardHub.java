@@ -131,7 +131,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         f.put("websocketProxy", true);
         f.put("rateLimit", true);
         f.put("drain", true);
-        f.put("register", false);
+        f.put("register", true);
         f.put("stickyCookie", false);
         f.put("latencyPercentiles", false);
         hello.put("features", f);
