@@ -62,6 +62,30 @@ class ConfigAndCommandsTest {
     }
 
     @Test
+    void backendPoolDefaultsToDisabled() throws Exception {
+        assertFalse(new LbConfig().backendPool.enabled);
+        for (String f : new String[] {"lb.json", "lb-demo.json"}) {
+            LbConfig c = ConfigLoader.load(Path.of("..", "config", f));
+            assertFalse(c.backendPool.enabled, f);
+        }
+        String backends = "\"backends\":[{\"id\":\"A\",\"host\":\"127.0.0.1\",\"port\":9001}]";
+        assertFalse(ConfigLoader.parse("{" + backends + "}").backendPool.enabled);
+        assertFalse(ConfigLoader.parse("{" + backends + ",\"backendPool\":{}}").backendPool.enabled);
+        assertTrue(ConfigLoader.parse("{" + backends + ",\"backendPool\":{\"enabled\":true}}").backendPool.enabled);
+    }
+
+    @Test
+    void backendPoolNullIsRejected() {
+        LbConfig c = new LbConfig();
+        c.backends.add(new LbConfig.BackendDef("A", "127.0.0.1", 9001, 1));
+        assertTrue(ConfigValidator.validate(c).isEmpty(), ConfigValidator.validate(c).toString());
+        c.backendPool = null;
+        assertEquals(List.of("config sections must not be null"), ConfigValidator.validate(c));
+        String backends = "\"backends\":[{\"id\":\"A\",\"host\":\"127.0.0.1\",\"port\":9001}]";
+        assertThrows(ConfigLoader.ConfigException.class, () -> ConfigLoader.parse("{" + backends + ",\"backendPool\":null}"));
+    }
+
+    @Test
     void invalidJson() {
         assertThrows(ConfigLoader.ConfigException.class, () -> ConfigLoader.parse("{not json"));
     }
