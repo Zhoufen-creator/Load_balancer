@@ -1,27 +1,40 @@
 package ltm.lb.balancer;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +58,7 @@ class Ext2IT {
     LoadBalancer lb;
     final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(3)).build();
     final List<WebSocket> sockets = new ArrayList<>();
+    FakeBackend fake;
 
     // ------------------------------------------------------------------ harness
 
@@ -74,12 +88,17 @@ class Ext2IT {
 
     /** Stops the current LB (if any) and starts one with {@code c}; waits until A, B, C are UP. */
     void startLb(LbConfig c) throws IOException {
+        startLb(c, 3);
+    }
+
+    /** Like {@link #startLb(LbConfig)} but waits for {@code expectedUp} eligible backends. */
+    void startLb(LbConfig c, int expectedUp) throws IOException {
         assertEquals(List.of(), ConfigValidator.validate(c));
         if (lb != null) {
             lb.stop(200);
         }
         lb = new LoadBalancer(c).start();
-        waitUntil(() -> lb.pool().eligible().size() == 3, 3000, "all backends UP");
+        waitUntil(() -> lb.pool().eligible().size() == expectedUp, 3000, expectedUp + " backends UP");
     }
 
     @AfterEach
@@ -91,6 +110,9 @@ class Ext2IT {
             lb.stop(200);
         }
         backends.values().forEach(BackendApp::kill);
+        if (fake != null) {
+            fake.close();
+        }
     }
 
     String url(String path) {
@@ -668,5 +690,247 @@ class Ext2IT {
             seen.add(servedBy(r));
         }
         assertTrue(seen.size() >= 2, "a LB_STICKY cookie is ignored when disabled: round robin still rotates " + seen);
+    }
+
+    // ------------------------------------------------------------------ FR-35 backend connection pooling (ARCHITECTURE section 18)
+
+    enum FakeMode {
+        /** Content-Length response, socket kept open. */
+        KEEP_ALIVE,
+        /** Content-Length response (no Connection: close), then the socket is closed. */
+        CLOSE_AFTER_RESPONSE,
+        /** No Content-Length, body ends at connection close. */
+        CLOSE_DELIMITED
+    }
+
+    /** Hand-written backend on a port-0 ServerSocket, one thread per connection. /health answers 200 and closes. */
+    static final class FakeBackend implements AutoCloseable {
+        static final String BODY = "fake-body";
+        final ServerSocket server;
+        final FakeMode mode;
+        /** Connections that carried at least one request other than /health. */
+        final AtomicInteger requestConnections = new AtomicInteger();
+        /** Connection header (null if absent) of every non-health request, in arrival order. */
+        final List<String> connectionHeaders = new CopyOnWriteArrayList<>();
+        final AtomicInteger requests = new AtomicInteger();
+        final Map<Socket, Boolean> open = new ConcurrentHashMap<>();
+
+        FakeBackend(FakeMode mode) throws IOException {
+            this.mode = mode;
+            this.server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+            Thread t = new Thread(this::acceptLoop, "fake-backend-accept");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        private void acceptLoop() {
+            while (!server.isClosed()) {
+                try {
+                    Socket s = server.accept();
+                    open.put(s, true);
+                    Thread t = new Thread(() -> serve(s), "fake-backend-conn");
+                    t.setDaemon(true);
+                    t.start();
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        }
+
+        private void serve(Socket s) {
+            try (s) {
+                InputStream in = new BufferedInputStream(s.getInputStream());
+                OutputStream out = s.getOutputStream();
+                boolean counted = false;
+                while (true) {
+                    String head = readHead(in);
+                    if (head == null) {
+                        return;
+                    }
+                    String[] lines = head.split("\r\n");
+                    String path = lines[0].split(" ")[1];
+                    if (path.equals("/health")) {
+                        write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                        return;
+                    }
+                    if (!counted) {
+                        counted = true;
+                        requestConnections.incrementAndGet();
+                    }
+                    String conn = null;
+                    for (int i = 1; i < lines.length; i++) {
+                        if (lines[i].regionMatches(true, 0, "Connection:", 0, 11)) {
+                            conn = lines[i].substring(11).trim();
+                        }
+                    }
+                    connectionHeaders.add(conn);
+                    requests.incrementAndGet();
+                    switch (mode) {
+                        case KEEP_ALIVE -> write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + BODY.length()
+                                + "\r\n\r\n" + BODY);
+                        case CLOSE_AFTER_RESPONSE -> {
+                            write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + BODY.length() + "\r\n\r\n" + BODY);
+                            return;
+                        }
+                        case CLOSE_DELIMITED -> {
+                            write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" + BODY);
+                            return;
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                // peer went away
+            } finally {
+                open.remove(s);
+            }
+        }
+
+        private static void write(OutputStream out, String s) throws IOException {
+            out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+        }
+
+        /** Request head up to the blank line, or null on EOF. The fake only expects body-less requests. */
+        private static String readHead(InputStream in) throws IOException {
+            StringBuilder sb = new StringBuilder();
+            int c;
+            while ((c = in.read()) >= 0) {
+                sb.append((char) c);
+                int n = sb.length();
+                if (n >= 4 && sb.charAt(n - 4) == '\r' && sb.charAt(n - 3) == '\n' && sb.charAt(n - 2) == '\r' && sb.charAt(n - 1) == '\n') {
+                    return sb.substring(0, n - 4);
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void close() {
+            try {
+                server.close();
+            } catch (IOException e) {
+                // ignore
+            }
+            for (Socket s : open.keySet()) {
+                try {
+                    s.close();
+                } catch (IOException e) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    /** Starts the fake backend in {@code mode} and an LB with only that backend (id "F"), pooling on/off, health interval 200 ms. */
+    void startFakeLb(FakeMode mode, boolean pooling) throws IOException {
+        fake = new FakeBackend(mode);
+        LbConfig c = baseConfig();
+        c.backends.clear();
+        c.backends.add(new LbConfig.BackendDef("F", "127.0.0.1", fake.port(), 1));
+        c.backendPool.enabled = pooling;
+        startLb(c, 1);
+        assertEquals(pooling, lb.backendConnections() != null, "backend connection pool present iff the flag is on");
+    }
+
+    void assertTenGetsOk() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            HttpResponse<String> r = get("/api/x");
+            assertEquals(200, r.statusCode(), "GET " + i);
+            assertEquals(FakeBackend.BODY, r.body(), "GET " + i);
+        }
+    }
+
+    @Test
+    void pool_enabled_tenSequentialGetsReuseBackendConnection_andSendKeepAlive() throws Exception {
+        startFakeLb(FakeMode.KEEP_ALIVE, true);
+        assertTenGetsOk();
+
+        assertEquals(10, fake.requests.get());
+        int conns = fake.requestConnections.get();
+        assertTrue(conns >= 1 && conns < 10, "backend saw fewer than 10 connections with the pool on (got " + conns + ")");
+        assertEquals(10, fake.connectionHeaders.size());
+        for (String h : fake.connectionHeaders) {
+            assertEquals("keep-alive", h == null ? null : h.toLowerCase(java.util.Locale.ROOT), "Connection header the backend received: " + fake.connectionHeaders);
+        }
+        assertEquals(BackendStatus.UP, backend("F").status());
+        assertEquals(0, backend("F").failures().sum());
+    }
+
+    @Test
+    void pool_disabledByDefault_tenGetsUseTenConnections_andSendConnectionClose() throws Exception {
+        assertFalse(new LbConfig().backendPool.enabled, "backendPool is off in the default config");
+        startFakeLb(FakeMode.KEEP_ALIVE, false);
+        assertTenGetsOk();
+
+        assertEquals(10, fake.requestConnections.get(), "one backend connection per GET with the pool off");
+        assertEquals(10, fake.connectionHeaders.size());
+        for (String h : fake.connectionHeaders) {
+            assertEquals("close", h == null ? null : h.toLowerCase(java.util.Locale.ROOT), "Connection header the backend received: " + fake.connectionHeaders);
+        }
+    }
+
+    @Test
+    void pool_enabled_backendClosesIdleSocket_nextGetsStillOk_noPassiveFailure_backendStaysUp() throws Exception {
+        startFakeLb(FakeMode.CLOSE_AFTER_RESPONSE, true);
+        assertTenGetsOk();
+
+        // every response was followed by a close, so each GET needed its own live connection (stale pooled sockets are retried once)
+        assertEquals(10, fake.requestConnections.get());
+        assertEquals(10, fake.requests.get());
+        assertEquals(0, backend("F").failures().sum(), "stale pooled sockets are not passive failures");
+
+        // let at least one health probe complete after the GETs, then check the status everywhere
+        Backend f = backend("F");
+        long afterGets = System.currentTimeMillis();
+        waitUntil(() -> f.lastProbe() != null && f.lastProbe().atMillis() > afterGets, 3000, "a health probe after the GETs");
+        assertEquals(BackendStatus.UP, f.status());
+        assertEquals("UP", snapshotStatus("F"));
+        assertEquals(0, f.failures().sum());
+        assertEquals(200, get("/api/x").statusCode());
+    }
+
+    @Test
+    void pool_enabled_closeDelimitedResponse_everyGetUsesNewConnection() throws Exception {
+        startFakeLb(FakeMode.CLOSE_DELIMITED, true);
+        assertTenGetsOk();
+
+        assertEquals(10, fake.requestConnections.get(), "a close-delimited response is never reused");
+        assertEquals(0, lb.backendConnections().idleCount("F"), "nothing was released to the idle pool");
+        assertEquals(BackendStatus.UP, backend("F").status());
+        assertEquals(0, backend("F").failures().sum());
+    }
+
+    @Test
+    void pool_enabled_realBackends_echoOneMegabyteIdentical_andWsLiveTunnelTicks() throws Exception {
+        LbConfig c = baseConfig();
+        c.backendPool.enabled = true;
+        startLb(c);
+        assertNotNull(lb.backendConnections());
+
+        byte[] big = new byte[1024 * 1024];
+        new Random(7).nextBytes(big);
+        HttpResponse<byte[]> echo = http.send(HttpRequest.newBuilder(URI.create(url("/echo"))).timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/octet-stream").POST(HttpRequest.BodyPublishers.ofByteArray(big)).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, echo.statusCode());
+        assertArrayEquals(big, echo.body(), "1 MB echoed back byte for byte");
+
+        // pooled GETs around the POST keep working on every backend
+        for (int i = 0; i < 6; i++) {
+            assertEquals(200, get("/api/info").statusCode());
+        }
+
+        Collector ws = new Collector();
+        wsOpen(lb.port(), "/ws/live", ws);
+        assertEquals("welcome", ws.next("welcome", 2000).get("type").getAsString());
+        assertEquals("tick", ws.next("tick", 3500).get("type").getAsString());
+        assertFalse(ws.closed.isDone(), "tunnel stays open");
+        for (String id : List.of("A", "B", "C")) {
+            assertEquals(BackendStatus.UP, backend(id).status());
+        }
     }
 }
