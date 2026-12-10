@@ -70,7 +70,7 @@ public final class LoadBalancer {
         this.metrics = new Metrics(clock);
         this.rateLimiter = new RateLimiter(new RateLimiter.Settings(cfg.rateLimit.enabled, cfg.rateLimit.capacity,
                 cfg.rateLimit.refillPerSecond, cfg.rateLimit.exemptLoopback), clock);
-        this.hub = new DashboardHub(clock);
+        this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled);
         this.health = new HealthChecker(pool, new HealthProbe(cfg.healthCheck.path, cfg.healthCheck.timeoutMs),
                 cfg.healthCheck.healthyThreshold, cfg.healthCheck.unhealthyThreshold, hub);
         ConnectionLimiter connLimiter = new ConnectionLimiter(cfg.limits.maxConnectionsPerIp, cfg.limits.maxConnectionsTotal, rateLimiter::isExempt);

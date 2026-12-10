@@ -29,11 +29,17 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
     private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
     private final Deque<String> recent = new ArrayDeque<>();
     private final Clock clock;
+    private final boolean stickyCookie;
     private volatile SnapshotBuilder snapshots;
     private volatile CommandHandler commands;
 
     public DashboardHub(Clock clock) {
+        this(clock, false);
+    }
+
+    public DashboardHub(Clock clock, boolean stickyCookie) {
         this.clock = clock;
+        this.stickyCookie = stickyCookie;
     }
 
     public void wire(SnapshotBuilder snapshots, CommandHandler commands) {
@@ -132,7 +138,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         f.put("rateLimit", true);
         f.put("drain", true);
         f.put("register", true);
-        f.put("stickyCookie", false);
+        f.put("stickyCookie", stickyCookie);
         f.put("latencyPercentiles", false);
         hello.put("features", f);
         session.sendText(Json.toJson(hello));

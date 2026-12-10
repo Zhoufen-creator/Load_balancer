@@ -18,6 +18,9 @@ public final class ProxyContext {
     public final AccessLog accessLog;
     public final HeaderRewriter rewriter;
     public final EventSink events;
+    /** Sticky-cookie settings (FR-32), copied from {@link LbConfig.StickyCookie}. */
+    public final boolean stickyEnabled;
+    public final String stickyName;
     private volatile boolean shuttingDown;
 
     public ProxyContext(LbConfig config, Router router, RateLimiter rateLimiter, ConnectionLimiter connectionLimiter, Metrics metrics,
@@ -30,6 +33,8 @@ public final class ProxyContext {
         this.accessLog = accessLog;
         this.rewriter = rewriter;
         this.events = events;
+        this.stickyEnabled = config.stickyCookie != null && config.stickyCookie.enabled;
+        this.stickyName = config.stickyCookie != null ? config.stickyCookie.name : null;
     }
 
     public boolean shuttingDown() {

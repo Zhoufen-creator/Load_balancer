@@ -20,6 +20,7 @@ import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
 import ltm.lb.balancer.core.RequestContext;
+import ltm.lb.balancer.core.StickySessions;
 import ltm.lb.common.http.BodyCopier;
 import ltm.lb.common.http.BodyFraming;
 import ltm.lb.common.http.BodyTooLargeException;
@@ -173,7 +174,17 @@ public final class ClientConnection implements Runnable {
         boolean continueSent = false;
 
         while (true) {
-            Optional<Backend> sel = pool.select(rc, excluded);
+            // sticky cookie (FR-32): a cookie pinning to an eligible, not-yet-excluded backend wins over the strategy
+            Optional<Backend> sel = ctx.stickyEnabled
+                    ? StickySessions.pinned(head.headers().getAll("Cookie"), ctx.stickyName, pool.eligible(), excluded)
+                    : Optional.empty();
+            String setCookie = null;
+            if (sel.isEmpty()) {
+                sel = pool.select(rc, excluded);
+                if (ctx.stickyEnabled && sel.isPresent()) {
+                    setCookie = StickySessions.setCookieValue(ctx.stickyName, sel.get().id());
+                }
+            }
             if (sel.isEmpty()) {
                 if (attempts == 0) {
                     finishLocal(head, rid, 503, startNanos);
@@ -205,7 +216,7 @@ public final class ClientConnection implements Runnable {
                     return errorKeepAlive(head, bodyPending, 502, "could not connect to backend " + b.id() + ": " + e.getMessage(), rid);
                 }
                 ExchangeOutcome oc = exchange(head, reqFraming, rid, b, bs, websocket, idempotent && !emptyRetryUsed && cfg.retry.retryIdempotentOnEmptyResponse,
-                        continueSent, startNanos, attempts);
+                        continueSent, startNanos, attempts, setCookie);
                 continueSent = oc.continueSent;
                 if (oc.retry) {
                     emptyRetryUsed = true;
@@ -226,7 +237,7 @@ public final class ClientConnection implements Runnable {
     }
 
     private ExchangeOutcome exchange(HttpRequestHead head, BodyFraming reqFraming, String rid, Backend b, Socket bs, boolean websocket,
-                                     boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts) throws IOException {
+                                     boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts, String setCookie) throws IOException {
         InputStream bin = new SocketBufferedInputStream(bs.getInputStream(), 16 * 1024);
         // tracked so a failed write to the backend can be told apart from the client failing to send its body
         TrackingOutputStream bout = new TrackingOutputStream(new BufferedOutputStream(bs.getOutputStream(), 16 * 1024));
@@ -359,7 +370,11 @@ public final class ClientConnection implements Runnable {
                 && respFraming.type() != BodyFraming.Type.UNTIL_CLOSE
                 && served < cfg.limits.maxRequestsPerConnection
                 && !ctx.shuttingDown();
-        out.write(ctx.rewriter.forResponse(resp, rid, keepAlive).toBytes());
+        HttpResponseHead outHead = ctx.rewriter.forResponse(resp, rid, keepAlive);
+        if (setCookie != null) {
+            outHead.headers().add("Set-Cookie", setCookie); // only the head is touched; the body still streams through
+        }
+        out.write(outHead.toBytes());
         long bytes;
         try {
             bytes = BodyCopier.copy(bin, out, respFraming, Long.MAX_VALUE);
