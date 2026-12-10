@@ -39,7 +39,7 @@ import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendStatus;
 import ltm.lb.common.util.Json;
 
-/** Extension 2 integration tests: FR-30 drain / undrain (ARCHITECTURE section 18). */
+/** Extension 2 integration tests: FR-30 drain / undrain, FR-31 self-registration, FR-32 sticky cookie (ARCHITECTURE sections 7, 18). */
 class Ext2IT {
     final Map<String, BackendApp> backends = new HashMap<>();
     LoadBalancer lb;
@@ -50,6 +50,15 @@ class Ext2IT {
 
     @BeforeEach
     void setUp() throws IOException {
+        for (String id : List.of("A", "B", "C")) {
+            BackendApp b = new BackendApp(new BackendApp.Options(id, "127.0.0.1", 0, "#000000", 0, 0, null)).start();
+            backends.put(id, b);
+        }
+        startLb(baseConfig());
+    }
+
+    /** Default LB config (ROUND_ROBIN, sticky cookie off) over the in-process backends A, B, C. */
+    LbConfig baseConfig() {
         LbConfig c = new LbConfig();
         c.listen.host = "127.0.0.1";
         c.listen.port = 0;
@@ -58,11 +67,17 @@ class Ext2IT {
         c.healthCheck.timeoutMs = 100;
         c.logging.accessLog = false;
         for (String id : List.of("A", "B", "C")) {
-            BackendApp b = new BackendApp(new BackendApp.Options(id, "127.0.0.1", 0, "#000000", 0, 0, null)).start();
-            backends.put(id, b);
-            c.backends.add(new LbConfig.BackendDef(id, "127.0.0.1", b.port(), 1));
+            c.backends.add(new LbConfig.BackendDef(id, "127.0.0.1", backends.get(id).port(), 1));
         }
+        return c;
+    }
+
+    /** Stops the current LB (if any) and starts one with {@code c}; waits until A, B, C are UP. */
+    void startLb(LbConfig c) throws IOException {
         assertEquals(List.of(), ConfigValidator.validate(c));
+        if (lb != null) {
+            lb.stop(200);
+        }
         lb = new LoadBalancer(c).start();
         waitUntil(() -> lb.pool().eligible().size() == 3, 3000, "all backends UP");
     }
@@ -491,5 +506,167 @@ class Ext2IT {
         } finally {
             secured.stop(200);
         }
+    }
+
+    // ------------------------------------------------------------------ FR-32 sticky cookie (ARCHITECTURE section 7)
+
+    static final String STICKY = "LB_STICKY";
+
+    /** Restarts the LB over A, B, C with {@code stickyCookie.enabled = true} (default name, ROUND_ROBIN). */
+    void startStickyLb() throws IOException {
+        LbConfig c = baseConfig();
+        c.stickyCookie.enabled = true;
+        assertEquals(STICKY, c.stickyCookie.name);
+        assertEquals("ROUND_ROBIN", c.algorithm);
+        startLb(c);
+        assertEquals("ROUND_ROBIN", lb.pool().strategy().name());
+    }
+
+    /** GET through the LB; {@code cookie} (e.g. "LB_STICKY=B") is sent verbatim as the Cookie header when non-null. The client has no cookie manager. */
+    HttpResponse<String> getWithCookie(String path, String cookie) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url(path))).timeout(Duration.ofSeconds(10)).GET();
+        if (cookie != null) {
+            b.header("Cookie", cookie);
+        }
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    static List<String> setCookies(HttpResponse<?> r) {
+        return r.headers().allValues("Set-Cookie");
+    }
+
+    static String expectedSetCookie(String backendId) {
+        return STICKY + "=" + backendId + "; Path=/; HttpOnly; SameSite=Lax";
+    }
+
+    /** Asserts the response carries exactly one Set-Cookie pinning to the backend that served it; returns that backend id. */
+    static String assertPinsToServer(HttpResponse<?> r) {
+        String id = servedBy(r);
+        assertNotEquals("?", id, "response has X-Served-By");
+        assertEquals(List.of(expectedSetCookie(id)), setCookies(r), "Set-Cookie pins to the serving backend " + id);
+        return id;
+    }
+
+    /** POST /admin/health?state=... directly on backend {@code id} (not through the LB). */
+    void pinHealth(String id, String state) throws Exception {
+        HttpResponse<String> r = http.send(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + backends.get(id).port() + "/admin/health?state=" + state))
+                .timeout(Duration.ofSeconds(5)).POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, r.statusCode(), "pin " + id + " health " + state + ": " + r.body());
+    }
+
+    /** Sends a command with a raw JSON params object and asserts the ack is ok. */
+    void commandWithParams(WebSocket w, Collector c, String action, String paramsJson) throws InterruptedException {
+        String id = "s-" + (++cmdSeq);
+        w.sendText("{\"type\":\"command\",\"id\":\"" + id + "\",\"action\":\"" + action + "\",\"params\":" + paramsJson + "}", true);
+        JsonObject ack = c.next("ack", 2000);
+        assertEquals(id, ack.get("id").getAsString());
+        assertTrue(ack.get("ok").getAsBoolean(), "ack ok for " + action + ": " + ack);
+    }
+
+    @Test
+    void sticky_firstGetSetsCookie_nextTenGetsWithCookieHitSameBackendUnderRoundRobin() throws Exception {
+        startStickyLb();
+
+        HttpResponse<String> first = getWithCookie("/api/info", null);
+        assertEquals(200, first.statusCode());
+        String pinned = assertPinsToServer(first);
+
+        for (int i = 0; i < 10; i++) {
+            HttpResponse<String> r = getWithCookie("/api/info", STICKY + "=" + pinned);
+            assertEquals(200, r.statusCode());
+            assertEquals(pinned, servedBy(r), "sticky GET " + i + " served by the cookie's backend");
+            assertEquals(List.of(), setCookies(r), "no new Set-Cookie while the pinned backend is eligible");
+        }
+
+        // sanity: without the cookie round robin still rotates, and each fresh pick gets its own cookie
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < 3; i++) {
+            HttpResponse<String> r = getWithCookie("/api/info", null);
+            assertEquals(200, r.statusCode());
+            seen.add(assertPinsToServer(r));
+        }
+        assertEquals(3, seen.size(), "cookie-less GETs rotate over A, B, C: " + seen);
+    }
+
+    @Test
+    void sticky_survivesSetAlgorithmToLeastConnections() throws Exception {
+        startStickyLb();
+        String pinned = assertPinsToServer(getWithCookie("/api/info", null));
+
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        commandWithParams(admin, c, "set_algorithm", "{\"algorithm\":\"LEAST_CONNECTIONS\"}");
+        waitUntil(() -> "LEAST_CONNECTIONS".equals(lb.pool().strategy().name()), 2000, "strategy switched to LEAST_CONNECTIONS");
+
+        // one in-flight request on the pinned backend: least connections alone would now avoid it
+        CompletableFuture<HttpResponse<String>> slow = http.sendAsync(HttpRequest.newBuilder(URI.create(url("/slow?ms=1500")))
+                .header("Cookie", STICKY + "=" + pinned).build(), HttpResponse.BodyHandlers.ofString());
+        waitUntil(() -> backend(pinned).activeRequests().get() == 1, 3000, "slow request in flight on " + pinned);
+
+        HttpResponse<String> plain = getWithCookie("/api/info", null);
+        assertNotEquals(pinned, servedBy(plain), "without cookie LEAST_CONNECTIONS avoids the busy backend");
+
+        for (int i = 0; i < 5; i++) {
+            HttpResponse<String> r = getWithCookie("/api/info", STICKY + "=" + pinned);
+            assertEquals(200, r.statusCode());
+            assertEquals(pinned, servedBy(r), "sticky GET " + i + " after set_algorithm still served by " + pinned);
+            assertEquals(List.of(), setCookies(r));
+        }
+        HttpResponse<String> s = slow.get(8, TimeUnit.SECONDS);
+        assertEquals(200, s.statusCode());
+        assertEquals(pinned, servedBy(s));
+    }
+
+    @Test
+    void sticky_pinnedBackendDown_requestGoesElsewhere_withNewCookie_andLbErrorHasNoCookie() throws Exception {
+        startStickyLb();
+        String pinned = assertPinsToServer(getWithCookie("/api/info", null));
+
+        pinHealth(pinned, "down");
+        waitUntil(() -> backend(pinned).status() == BackendStatus.DOWN, 5000, pinned + " DOWN");
+
+        HttpResponse<String> r = getWithCookie("/api/info", STICKY + "=" + pinned);
+        assertEquals(200, r.statusCode());
+        String moved = assertPinsToServer(r);
+        assertNotEquals(pinned, moved, "request with a cookie for a DOWN backend is served by another backend");
+
+        // the new cookie sticks to the new backend
+        for (int i = 0; i < 4; i++) {
+            HttpResponse<String> again = getWithCookie("/api/info", STICKY + "=" + moved);
+            assertEquals(moved, servedBy(again));
+            assertEquals(List.of(), setCookies(again));
+        }
+
+        // all backends DOWN: the LB-generated 503 carries no Set-Cookie
+        for (String id : List.of("A", "B", "C")) {
+            if (!id.equals(pinned)) {
+                pinHealth(id, "down");
+            }
+        }
+        waitUntil(() -> lb.pool().eligible().isEmpty(), 5000, "all backends DOWN");
+        for (String cookie : java.util.Arrays.asList(null, STICKY + "=" + moved)) {
+            HttpResponse<String> err = getWithCookie("/api/info", cookie);
+            assertEquals(503, err.statusCode());
+            assertEquals(List.of(), setCookies(err), "LB error response has no Set-Cookie (cookie sent: " + cookie + ")");
+        }
+    }
+
+    @Test
+    void sticky_disabledByDefault_noSetCookie_andCookieIgnored() throws Exception {
+        assertFalse(new LbConfig().stickyCookie.enabled, "sticky cookie is off in the default config");
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < 6; i++) {
+            HttpResponse<String> r = getWithCookie("/api/info", null);
+            assertEquals(200, r.statusCode());
+            assertEquals(List.of(), setCookies(r), "no Set-Cookie when sticky is disabled (request " + i + ")");
+        }
+        for (int i = 0; i < 6; i++) {
+            HttpResponse<String> r = getWithCookie("/api/info", STICKY + "=A");
+            assertEquals(200, r.statusCode());
+            assertEquals(List.of(), setCookies(r), "no Set-Cookie when sticky is disabled (cookie request " + i + ")");
+            seen.add(servedBy(r));
+        }
+        assertTrue(seen.size() >= 2, "a LB_STICKY cookie is ignored when disabled: round robin still rotates " + seen);
     }
 }
