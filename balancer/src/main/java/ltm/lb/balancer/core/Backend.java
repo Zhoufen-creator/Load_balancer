@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 
 import ltm.lb.balancer.metrics.LatencyEwma;
+import ltm.lb.balancer.metrics.LatencyHistogram;
+import ltm.lb.common.util.Clock;
 import ltm.lb.common.util.IoUtil;
 
 /** One backend server: identity, health status and live counters. Thread-safe. */
@@ -27,14 +29,21 @@ public final class Backend {
     private final LongAdder totalRequests = new LongAdder();
     private final LongAdder failures = new LongAdder();
     private final LatencyEwma latency = new LatencyEwma(0.2);
+    private final LatencyHistogram latencyHistogram;
     private final Set<Closeable> tunnels = ConcurrentHashMap.newKeySet();
     private volatile Runnable passiveFailureListener = () -> { };
 
     public Backend(String id, String host, int port, int weight) {
+        this(id, host, port, weight, Clock.SYSTEM);
+    }
+
+    /** {@code clock} drives the latency percentile window (tests pass a FakeClock). */
+    public Backend(String id, String host, int port, int weight, Clock clock) {
         this.id = id;
         this.host = host;
         this.port = port;
         this.weight = weight;
+        this.latencyHistogram = new LatencyHistogram(clock);
     }
 
     public String id() {
@@ -109,6 +118,17 @@ public final class Backend {
 
     public LatencyEwma latency() {
         return latency;
+    }
+
+    /** Latency histogram (30 s window) for p50/p95/p99. */
+    public LatencyHistogram latencyHistogram() {
+        return latencyHistogram;
+    }
+
+    /** Records one request latency into both the EWMA and the percentile histogram. */
+    public void recordLatency(double ms) {
+        latency.record(ms);
+        latencyHistogram.record(ms);
     }
 
     public void registerTunnel(Closeable t) {

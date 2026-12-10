@@ -8,6 +8,7 @@ import java.util.Map;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
 import ltm.lb.balancer.limit.RateLimiter;
+import ltm.lb.balancer.metrics.LatencyHistogram;
 import ltm.lb.balancer.metrics.Metrics;
 import ltm.lb.common.util.Clock;
 
@@ -75,7 +76,16 @@ public final class SnapshotBuilder {
             bm.put("share", sum == 0 ? 0.0 : Math.round(tr * 1000.0 / sum) / 1000.0);
             double lat = b.latency().value();
             bm.put("latencyMsEwma", Double.isNaN(lat) ? null : Math.round(lat * 10) / 10.0);
-            bm.put("latencyMs", null);
+            LatencyHistogram.Percentiles pc = b.latencyHistogram().percentiles();
+            if (pc == null) {
+                bm.put("latencyMs", null);
+            } else {
+                Map<String, Object> lm = new LinkedHashMap<>();
+                lm.put("p50", pc.p50());
+                lm.put("p95", pc.p95());
+                lm.put("p99", pc.p99());
+                bm.put("latencyMs", lm);
+            }
             Backend.Probe p = b.lastProbe();
             if (p == null) {
                 bm.put("lastProbe", null);

@@ -472,7 +472,7 @@ public final class ClientConnection implements Runnable {
         long ms = (System.nanoTime() - startNanos) / 1_000_000L;
         ctx.metrics.recordStatus(status);
         if (b != null && bytes >= 0) {
-            b.latency().record((System.nanoTime() - startNanos) / 1e6);
+            b.recordLatency((System.nanoTime() - startNanos) / 1e6);
         }
         ctx.accessLog.request(rid, ip, head.requestLine(), b == null ? null : b.id(), status, Math.max(0, bytes), ms, attempts);
     }

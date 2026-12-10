@@ -128,20 +128,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
 
     @Override
     public void onOpen(WebSocketSession session, MiniHttpServer.Request req) throws IOException {
-        Map<String, Object> hello = new LinkedHashMap<>();
-        hello.put("type", "hello");
-        hello.put("version", 1);
-        hello.put("serverTime", clock.isoNow());
-        hello.put("algorithms", Strategies.NAMES);
-        Map<String, Object> f = new LinkedHashMap<>();
-        f.put("websocketProxy", true);
-        f.put("rateLimit", true);
-        f.put("drain", true);
-        f.put("register", true);
-        f.put("stickyCookie", stickyCookie);
-        f.put("latencyPercentiles", false);
-        hello.put("features", f);
-        session.sendText(Json.toJson(hello));
+        session.sendText(Json.toJson(hello()));
         if (snapshots != null) {
             session.sendText(Json.toJson(snapshots.build()));
         }
@@ -153,6 +140,24 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
             session.sendText(e);
         }
         sessions.add(session);
+    }
+
+    /** The hello message sent first on every dashboard connection (API.md §3.3). */
+    public Map<String, Object> hello() {
+        Map<String, Object> hello = new LinkedHashMap<>();
+        hello.put("type", "hello");
+        hello.put("version", 1);
+        hello.put("serverTime", clock.isoNow());
+        hello.put("algorithms", Strategies.NAMES);
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("websocketProxy", true);
+        f.put("rateLimit", true);
+        f.put("drain", true);
+        f.put("register", true);
+        f.put("stickyCookie", stickyCookie);
+        f.put("latencyPercentiles", true);
+        hello.put("features", f);
+        return hello;
     }
 
     @Override
