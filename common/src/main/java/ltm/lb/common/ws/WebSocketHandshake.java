@@ -80,6 +80,29 @@ public final class WebSocketHandshake {
         return Base64.getEncoder().encodeToString(b);
     }
 
+    /**
+     * Validate the server's reply to a client handshake sent with {@code key}.
+     *
+     * @return {@code null} when valid, otherwise a short description of the problem
+     */
+    public static String validateServerResponse(HttpResponseHead resp, String key) {
+        if (resp.status() != 101) {
+            return "expected 101 Switching Protocols but got " + resp.status() + " " + resp.reason();
+        }
+        Headers h = resp.headers();
+        if (!h.hasToken("Upgrade", "websocket")) {
+            return "missing Upgrade: websocket";
+        }
+        if (!h.hasToken("Connection", "upgrade")) {
+            return "missing Connection: Upgrade";
+        }
+        String accept = h.get("Sec-WebSocket-Accept");
+        if (accept == null || !accept.trim().equals(computeAccept(key))) {
+            return "missing or wrong Sec-WebSocket-Accept";
+        }
+        return null;
+    }
+
     public static HttpRequestHead clientRequest(String hostPort, String path, String key) {
         Headers h = new Headers();
         h.add("Host", hostPort);

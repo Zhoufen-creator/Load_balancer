@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import ltm.lb.common.http.HttpHeadReader;
 import ltm.lb.common.http.HttpRequestHead;
+import ltm.lb.common.http.HttpResponseHead;
 
 class WebSocketTest {
     static byte[] hex(String h) {
@@ -147,6 +148,42 @@ class WebSocketTest {
     static HttpRequestHead head(String extra) throws IOException {
         return HttpHeadReader.parseRequest(("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n" + extra + "\r\n")
                 .getBytes(StandardCharsets.ISO_8859_1));
+    }
+
+    @Test
+    void clientHandshakeKeyAndRequest() throws IOException {
+        String k1 = WebSocketHandshake.generateKey();
+        String k2 = WebSocketHandshake.generateKey();
+        assertEquals(16, java.util.Base64.getDecoder().decode(k1).length);
+        assertTrue(!k1.equals(k2));
+        HttpRequestHead req = WebSocketHandshake.clientRequest("127.0.0.1:8081", "/ws/register", k1);
+        assertNull(WebSocketHandshake.validate(HttpHeadReader.parseRequest(req.toBytes())));
+    }
+
+    @Test
+    void serverResponseValidation() throws IOException {
+        String key = "dGhlIHNhbXBsZSBub25jZQ==";
+        HttpResponseHead ok = HttpHeadReader.parseResponse(WebSocketHandshake.serverResponse(key).toBytes());
+        assertNull(WebSocketHandshake.validateServerResponse(ok, key));
+        // wrong key -> wrong accept
+        assertNotNull(WebSocketHandshake.validateServerResponse(ok, WebSocketHandshake.generateKey()));
+        HttpResponseHead refused = HttpHeadReader.parseResponse("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+        assertTrue(WebSocketHandshake.validateServerResponse(refused, key).contains("401"));
+        HttpResponseHead noAccept = HttpHeadReader.parseResponse(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+        assertNotNull(WebSocketHandshake.validateServerResponse(noAccept, key));
+    }
+
+    @Test
+    void clientFramesAreMasked() throws IOException {
+        byte[] enc = FrameCodec.encode(new Frame(true, Opcode.TEXT, "hi".getBytes()), true);
+        assertTrue((enc[1] & 0x80) != 0);
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        WebSocketSession client = new WebSocketSession("c", null, new ByteArrayInputStream(new byte[0]), o, false, 1000);
+        client.sendText("hi");
+        byte[] w = o.toByteArray();
+        assertTrue((w[1] & 0x80) != 0);
+        assertEquals("hi", new String(FrameCodec.read(new ByteArrayInputStream(w), true, 1000).payload(), StandardCharsets.UTF_8));
     }
 
     @Test
