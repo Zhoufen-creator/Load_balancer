@@ -30,6 +30,7 @@ public final class BackendApp {
     private final long startNanos = System.nanoTime();
     private final LiveSocketHub live;
     private final MiniHttpServer server;
+    private volatile RegisterClient registerClient;
     private String pageTemplate;
 
     public BackendApp(Options opts) {
@@ -55,6 +56,11 @@ public final class BackendApp {
     public BackendApp start() throws IOException {
         server.start(opts.host(), opts.port());
         live.start();
+        if (opts.register() != null) {
+            registerClient = new RegisterClient(opts.register(), opts.id(), opts.host(), server.port(),
+                    requestCount::get, live::clients);
+            registerClient.start();
+        }
         return this;
     }
 
@@ -72,6 +78,9 @@ public final class BackendApp {
 
     /** Graceful stop: refuse new connections, let in-flight requests finish (≤ 2 s), close WebSockets with 1001. */
     public void stop() {
+        if (registerClient != null) {
+            registerClient.stop();
+        }
         server.stopAccepting();
         server.awaitIdle(2000);
         live.stop();
@@ -80,6 +89,9 @@ public final class BackendApp {
 
     /** Hard stop (for tests simulating a crash): close everything immediately. */
     public void kill() {
+        if (registerClient != null) {
+            registerClient.kill();
+        }
         live.stop();
         server.stop();
     }
@@ -268,6 +280,9 @@ public final class BackendApp {
         if (id == null || port < 0) {
             throw new IllegalArgumentException("--id and --port are required");
         }
+        if (register != null) {
+            RegisterClient.parse(register);
+        }
         return new Options(id, host, port, color == null ? defaultColor(id) : color, delay, maxc, register);
     }
 
@@ -285,7 +300,7 @@ public final class BackendApp {
             o = parseArgs(args);
         } catch (RuntimeException e) {
             System.err.println("error: " + e.getMessage());
-            System.err.println("usage: java -jar backend.jar --id B --port 9002 [--host 0.0.0.0] [--color #2e7d32] [--delay-ms 0] [--max-concurrent 0]");
+            System.err.println("usage: java -jar backend.jar --id B --port 9002 [--host 0.0.0.0] [--color #2e7d32] [--delay-ms 0] [--max-concurrent 0] [--register ws://127.0.0.1:8081/ws/register]");
             System.exit(2);
             return;
         }
@@ -296,9 +311,6 @@ public final class BackendApp {
             System.err.println("error: cannot listen on " + o.host() + ":" + o.port() + " - " + e.getMessage());
             System.exit(1);
             return;
-        }
-        if (o.register() != null) {
-            LOG.warning("--register (Ext 2 self-registration) is not implemented; ignoring");
         }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             LOG.info("backend " + o.id() + " shutting down");
