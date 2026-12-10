@@ -321,4 +321,175 @@ class Ext2IT {
         JsonObject snapC = snapshotWithDraining(c, "C", false);
         assertEquals("UP", snapC.get("status").getAsString());
     }
+
+    // ------------------------------------------------------------------ FR-31 self-registration (API.md §3.5, D-007)
+
+    String registerUrl() {
+        return "ws://127.0.0.1:" + lb.adminPort() + "/ws/register";
+    }
+
+    /** Starts a backend with the equivalent of {@code --register ws://127.0.0.1:<admin>/ws/register}. */
+    BackendApp startRegistered(String id) throws IOException {
+        BackendApp b = new BackendApp(new BackendApp.Options(id, "127.0.0.1", 0, "#6a1b9a", 0, 0, registerUrl())).start();
+        backends.put(id, b);
+        return b;
+    }
+
+    /** Live GET /api/snapshot on the admin port; the entry of backend {@code id}, or null when absent. */
+    JsonObject snapshotEntry(String id) {
+        try {
+            HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + lb.adminPort() + "/api/snapshot"))
+                    .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode());
+            for (JsonElement e : Json.parseObject(r.body()).getAsJsonArray("backends")) {
+                JsonObject b = e.getAsJsonObject();
+                if (id.equals(b.get("id").getAsString())) {
+                    return b;
+                }
+            }
+            return null;
+        } catch (IOException | InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    String snapshotStatus(String id) {
+        JsonObject b = snapshotEntry(id);
+        return b == null ? null : b.get("status").getAsString();
+    }
+
+    /** Starts D with --register and waits (≤ 2 s from start) until it is UP in the live snapshot. */
+    BackendApp registerAndAwaitUp(String id) throws IOException {
+        long t0 = System.currentTimeMillis();
+        BackendApp d = startRegistered(id);
+        waitUntil(() -> "UP".equals(snapshotStatus(id)), 2000, id + " UP in snapshot within 2 s of start");
+        assertTrue(System.currentTimeMillis() - t0 <= 2500, "registered backend UP within ~2 s");
+        return d;
+    }
+
+    @Test
+    void register_backendBecomesUp_servesGets_andAdminSeesRegisteredEvent() throws Exception {
+        Collector c = new Collector();
+        adminWs(c);
+        BackendApp d = registerAndAwaitUp("D");
+
+        JsonObject ev = c.nextEvent("BACKEND_REGISTERED", 2000);
+        assertEquals("D", ev.get("backendId").getAsString());
+
+        JsonObject snapD = snapshotEntry("D");
+        assertEquals("127.0.0.1", snapD.get("host").getAsString());
+        assertEquals(d.port(), snapD.get("port").getAsInt());
+        assertEquals("ROUND_ROBIN", lb.pool().strategy().name());
+
+        int hitsD = 0;
+        for (int i = 0; i < 8; i++) {
+            HttpResponse<String> r = get("/api/info");
+            assertEquals(200, r.statusCode());
+            if ("D".equals(servedBy(r))) {
+                hitsD++;
+            }
+        }
+        assertTrue(hitsD >= 1, "round robin sends at least 1 of 8 GETs to registered D (got " + hitsD + ")");
+    }
+
+    @Test
+    void register_sameIdDifferentPort_getsConflict() throws Exception {
+        BackendApp d = registerAndAwaitUp("D");
+
+        Collector reg = new Collector();
+        WebSocket w = wsOpen(lb.adminPort(), "/ws/register", reg);
+        int otherPort = d.port() == 65535 ? d.port() - 1 : d.port() + 1;
+        w.sendText("{\"type\":\"register\",\"id\":\"D\",\"host\":\"127.0.0.1\",\"port\":" + otherPort + ",\"weight\":1}", true);
+        JsonObject err = reg.next("error", 2000);
+        assertEquals("CONFLICT", err.get("code").getAsString(), "error reply: " + err);
+
+        // the original registration is untouched
+        assertEquals(d.port(), backend("D").port());
+        assertEquals(d.port(), snapshotEntry("D").get("port").getAsInt());
+    }
+
+    @Test
+    void register_gracefulStop_deregisters_removedEventAndGoneFromSnapshot() throws Exception {
+        BackendApp d = registerAndAwaitUp("D");
+        Collector c = new Collector();
+        adminWs(c);
+
+        backends.remove("D");
+        d.stop();
+
+        JsonObject ev = c.nextEvent("BACKEND_REMOVED", 3000);
+        assertEquals("D", ev.get("backendId").getAsString());
+        waitUntil(() -> snapshotEntry("D") == null, 3000, "D gone from snapshot");
+        assertTrue(lb.pool().find("D").isEmpty(), "D removed from the pool");
+        assertEquals(3, lb.pool().all().size());
+    }
+
+    @Test
+    void register_kill_backendStaysInPoolAndGoesDown() throws Exception {
+        BackendApp d = registerAndAwaitUp("D");
+        Collector c = new Collector();
+        adminWs(c);
+
+        backends.remove("D");
+        d.kill();
+
+        waitUntil(() -> "DOWN".equals(snapshotStatus("D")), 5000, "killed D becomes DOWN in snapshot");
+        assertEquals(BackendStatus.DOWN, backend("D").status());
+        // a few removal sweeps (250 ms) later it is still there: closing the socket changes nothing (D-007)
+        Thread.sleep(700);
+        JsonObject snapD = snapshotEntry("D");
+        assertTrue(snapD != null, "killed D stays in the snapshot");
+        assertEquals("DOWN", snapD.get("status").getAsString());
+        assertTrue(lb.pool().find("D").isPresent());
+        for (JsonObject m : drain(c)) {
+            if ("event".equals(m.get("type").getAsString())) {
+                assertNotEquals("BACKEND_REMOVED", m.get("kind").getAsString(), "no removal after kill: " + m);
+            }
+        }
+    }
+
+    static List<JsonObject> drain(Collector c) {
+        List<JsonObject> all = new ArrayList<>(c.skipped);
+        c.messages.drainTo(all);
+        return all;
+    }
+
+    /** Raw RFC 6455 client handshake to /ws/register on {@code port}; returns the HTTP status of the reply. */
+    static int registerHandshakeStatus(int port, String requestUri) throws IOException {
+        try (java.net.Socket s = new java.net.Socket()) {
+            s.connect(new java.net.InetSocketAddress("127.0.0.1", port), 3000);
+            s.setSoTimeout(5000);
+            String key = ltm.lb.common.ws.WebSocketHandshake.generateKey();
+            s.getOutputStream().write(ltm.lb.common.ws.WebSocketHandshake.clientRequest("127.0.0.1:" + port, requestUri, key).toBytes());
+            s.getOutputStream().flush();
+            ltm.lb.common.http.HttpResponseHead resp = ltm.lb.common.http.HttpHeadReader.readResponse(
+                    new java.io.BufferedInputStream(s.getInputStream()), 16 * 1024, ltm.lb.common.http.HttpHeadReader.NO_HOOK);
+            assertTrue(resp != null, "server replied to the handshake");
+            if (resp.status() == 101) {
+                assertEquals(null, ltm.lb.common.ws.WebSocketHandshake.validateServerResponse(resp, key));
+            }
+            return resp.status();
+        }
+    }
+
+    @Test
+    void register_withAdminToken_requiresToken() throws Exception {
+        LbConfig c = new LbConfig();
+        c.listen.host = "127.0.0.1";
+        c.listen.port = 0;
+        c.admin.port = 0;
+        c.admin.token = "s3cret";
+        c.healthCheck.intervalMs = 200;
+        c.healthCheck.timeoutMs = 100;
+        c.logging.accessLog = false;
+        c.backends.add(new LbConfig.BackendDef("A", "127.0.0.1", backends.get("A").port(), 1));
+        LoadBalancer secured = new LoadBalancer(c).start();
+        try {
+            assertEquals(401, registerHandshakeStatus(secured.adminPort(), "/ws/register"));
+            assertEquals(401, registerHandshakeStatus(secured.adminPort(), "/ws/register?token=wrong"));
+            assertEquals(101, registerHandshakeStatus(secured.adminPort(), "/ws/register?token=s3cret"));
+        } finally {
+            secured.stop(200);
+        }
+    }
 }
