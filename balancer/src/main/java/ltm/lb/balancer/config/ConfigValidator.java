@@ -19,7 +19,8 @@ public final class ConfigValidator {
     public static List<String> validate(LbConfig c) {
         List<String> e = new ArrayList<>();
         if (c.listen == null || c.admin == null || c.healthCheck == null || c.timeouts == null || c.limits == null
-                || c.retry == null || c.rateLimit == null || c.logging == null || c.stickyCookie == null) {
+                || c.retry == null || c.rateLimit == null || c.logging == null || c.stickyCookie == null
+                || c.backendPool == null) {
             e.add("config sections must not be null");
             return e;
         }

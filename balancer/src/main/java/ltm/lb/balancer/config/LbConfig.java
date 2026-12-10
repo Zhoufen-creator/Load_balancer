@@ -15,6 +15,7 @@ public final class LbConfig {
     public Retry retry = new Retry();
     public RateLimit rateLimit = new RateLimit();
     public StickyCookie stickyCookie = new StickyCookie();
+    public BackendPoolConfig backendPool = new BackendPoolConfig();
     public Logging logging = new Logging();
 
     public static final class Listen {
@@ -85,6 +86,11 @@ public final class LbConfig {
     public static final class StickyCookie {
         public boolean enabled = false;
         public String name = "LB_STICKY";
+    }
+
+    /** Backend keep-alive connection pooling (FR-35); named to avoid clashing with core.BackendPool. */
+    public static final class BackendPoolConfig {
+        public boolean enabled = false;
     }
 
     public static final class Logging {
