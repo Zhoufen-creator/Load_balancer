@@ -2,9 +2,12 @@ package ltm.lb.balancer;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +22,7 @@ import ltm.lb.balancer.admin.SnapshotBuilder;
 import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
+import ltm.lb.balancer.core.BackendStatus;
 import ltm.lb.balancer.core.EventSink;
 import ltm.lb.balancer.core.Router;
 import ltm.lb.balancer.health.HealthChecker;
@@ -27,6 +31,7 @@ import ltm.lb.balancer.limit.ConnectionLimiter;
 import ltm.lb.balancer.limit.RateLimiter;
 import ltm.lb.balancer.metrics.AccessLog;
 import ltm.lb.balancer.metrics.Metrics;
+import ltm.lb.balancer.proxy.BackendConnectionPool;
 import ltm.lb.balancer.proxy.HeaderRewriter;
 import ltm.lb.balancer.proxy.ProxyContext;
 import ltm.lb.balancer.proxy.ProxyServer;
@@ -39,6 +44,8 @@ public final class LoadBalancer {
     private static final Logger LOG = Logger.getLogger(LoadBalancer.class.getName());
     private static final long RATE_WINDOW_SEC = 5;
     private static final long REMOVAL_SWEEP_MS = 250;
+    /** How often idle pooled backend sockets are swept (FR-35: at most 1 s). */
+    static final long CONN_POOL_SWEEP_MS = 500;
 
     private final LbConfig cfg;
     private final Clock clock;
@@ -52,6 +59,10 @@ public final class LoadBalancer {
     private final AdminServer admin;
     private final SnapshotBuilder snapshots;
     private final CommandHandler commands;
+    /** Idle keep-alive backend sockets (FR-35); {@code null} when {@code backendPool.enabled} is off. */
+    private final BackendConnectionPool backendConnections;
+    /** Every backend id ever in the pool, so idle sockets of removed backends are found by the sweep. */
+    private final Set<String> knownBackendIds = ConcurrentHashMap.newKeySet();
     private ScheduledExecutorService scheduler;
     private volatile boolean stopped;
 
@@ -73,9 +84,25 @@ public final class LoadBalancer {
         this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled);
         this.health = new HealthChecker(pool, new HealthProbe(cfg.healthCheck.path, cfg.healthCheck.timeoutMs),
                 cfg.healthCheck.healthyThreshold, cfg.healthCheck.unhealthyThreshold, hub);
+        this.backendConnections = cfg.backendPool != null && cfg.backendPool.enabled ? new BackendConnectionPool(clock) : null;
+        if (backendConnections != null) {
+            pool.all().forEach(b -> knownBackendIds.add(b.id()));
+            pool.addListener(new BackendPool.Listener() {
+                @Override
+                public void added(Backend b) {
+                    knownBackendIds.add(b.id());
+                    backendConnections.closeAll(b.id()); // sockets of an earlier backend with the same id
+                }
+
+                @Override
+                public void removed(Backend b) {
+                    backendConnections.closeAll(b.id());
+                }
+            });
+        }
         ConnectionLimiter connLimiter = new ConnectionLimiter(cfg.limits.maxConnectionsPerIp, cfg.limits.maxConnectionsTotal, rateLimiter::isExempt);
         this.proxyCtx = new ProxyContext(cfg, new Router(pool), rateLimiter, connLimiter, metrics, new AccessLog(cfg.logging.accessLog),
-                new HeaderRewriter(new Ids()), hub);
+                new HeaderRewriter(new Ids()), hub, backendConnections);
         this.proxy = new ProxyServer(proxyCtx);
         this.snapshots = new SnapshotBuilder(pool, metrics, rateLimiter, clock);
         this.commands = new CommandHandler(pool, rateLimiter, hub);
@@ -97,6 +124,9 @@ public final class LoadBalancer {
         schedule(this::rateLimitWindow, RATE_WINDOW_SEC * 1000, RATE_WINDOW_SEC * 1000);
         schedule(() -> hub.pingAll(20_000, 10_000), 5_000, 5_000);
         schedule(() -> removeIdleBackends(pool, hub), REMOVAL_SWEEP_MS, REMOVAL_SWEEP_MS);
+        if (backendConnections != null) {
+            schedule(() -> sweepBackendConnections(backendConnections, pool, knownBackendIds), CONN_POOL_SWEEP_MS, CONN_POOL_SWEEP_MS);
+        }
         admin.start(cfg.admin.host, cfg.admin.port);
         proxy.start(cfg.listen.host, cfg.listen.port);
         return this;
@@ -124,6 +154,28 @@ public final class LoadBalancer {
             events.emit("INFO", "BACKEND_REMOVED", b.id(), "Backend " + b.id() + " removed from the pool", d);
         }
         return removed;
+    }
+
+    /**
+     * Pooled-socket sweep (FR-35): close idle sockets past their idle timeout, and every idle socket of a backend that
+     * is DOWN or no longer in the pool.
+     */
+    static void sweepBackendConnections(BackendConnectionPool conns, BackendPool pool, Set<String> knownIds) {
+        conns.evictExpired();
+        Set<String> live = new HashSet<>();
+        for (Backend b : pool.all()) {
+            knownIds.add(b.id());
+            if (b.status() == BackendStatus.DOWN) {
+                conns.closeAll(b.id());
+            } else {
+                live.add(b.id());
+            }
+        }
+        for (String id : knownIds) {
+            if (!live.contains(id)) {
+                conns.closeAll(id);
+            }
+        }
     }
 
     private void rateLimitWindow() {
@@ -169,6 +221,9 @@ public final class LoadBalancer {
         hub.closeAll();
         admin.stop();
         proxy.closeAll();
+        if (backendConnections != null) {
+            backendConnections.closeAll();
+        }
         health.stop();
         if (scheduler != null) {
             scheduler.shutdownNow();
@@ -186,6 +241,11 @@ public final class LoadBalancer {
 
     public BackendPool pool() {
         return pool;
+    }
+
+    /** Idle backend socket pool, or {@code null} when {@code backendPool.enabled} is off. */
+    public BackendConnectionPool backendConnections() {
+        return backendConnections;
     }
 
     public Metrics metrics() {

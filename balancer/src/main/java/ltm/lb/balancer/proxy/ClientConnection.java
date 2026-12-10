@@ -19,6 +19,7 @@ import java.util.logging.Logger;
 import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
+import ltm.lb.balancer.core.BackendStatus;
 import ltm.lb.balancer.core.RequestContext;
 import ltm.lb.balancer.core.StickySessions;
 import ltm.lb.common.http.BodyCopier;
@@ -172,7 +173,11 @@ public final class ClientConnection implements Runnable {
         boolean emptyRetryUsed = false;
         int attempts = 0;
         boolean continueSent = false;
+        // FR-35: only body-less, non-upgrade requests may run on (and return) a pooled keep-alive backend socket
+        BackendConnectionPool conns = ctx.backendConnections;
+        boolean poolable = conns != null && !bodyPending && !websocket;
 
+        attempt:
         while (true) {
             // sticky cookie (FR-32): a cookie pinning to an eligible, not-yet-excluded backend wins over the strategy
             Optional<Backend> sel = ctx.stickyEnabled
@@ -197,54 +202,101 @@ public final class ClientConnection implements Runnable {
             attempts++;
             b.activeRequests().incrementAndGet();
             ctx.metrics.activeRequests.incrementAndGet();
-            Socket bs = new Socket();
+            Socket bs = null;
+            boolean release = false;
             try {
-                // 1. connect
-                try {
-                    bs.connect(new InetSocketAddress(b.host(), b.port()), cfg.timeouts.backendConnectMs);
-                    bs.setTcpNoDelay(true);
-                } catch (IOException e) {
-                    IoUtil.closeQuietly(bs);
-                    LOG.fine("connect to " + b + " failed: " + e);
-                    b.recordPassiveFailure();
-                    excluded.add(b);
-                    if (attempts < maxAttempts) {
-                        ctx.metrics.retries.increment();
+                boolean staleRetryUsed = false;
+                while (true) {
+                    // 1. reuse an idle pooled socket, else connect. After a stale pooled socket, the one free retry
+                    // always uses a fresh connection to the same backend.
+                    bs = null;
+                    boolean pooled = false;
+                    if (poolable && !staleRetryUsed) {
+                        Optional<Socket> idle = conns.acquire(b.id());
+                        if (idle.isPresent()) {
+                            bs = idle.get();
+                            pooled = true;
+                        }
+                    }
+                    if (bs == null) {
+                        bs = new Socket();
+                        try {
+                            bs.connect(new InetSocketAddress(b.host(), b.port()), cfg.timeouts.backendConnectMs);
+                            bs.setTcpNoDelay(true);
+                        } catch (IOException e) {
+                            IoUtil.closeQuietly(bs);
+                            LOG.fine("connect to " + b + " failed: " + e);
+                            b.recordPassiveFailure();
+                            excluded.add(b);
+                            if (attempts < maxAttempts) {
+                                ctx.metrics.retries.increment();
+                                continue attempt;
+                            }
+                            finishLocal(head, rid, 502, startNanos, b, attempts);
+                            return errorKeepAlive(head, bodyPending, 502, "could not connect to backend " + b.id() + ": " + e.getMessage(), rid);
+                        }
+                    }
+                    ExchangeOutcome oc = exchange(head, reqFraming, rid, b, bs, websocket,
+                            idempotent && !emptyRetryUsed && cfg.retry.retryIdempotentOnEmptyResponse, continueSent, startNanos, attempts,
+                            setCookie, pooled, poolable);
+                    continueSent = oc.continueSent;
+                    if (oc.stale) {
+                        // pooled socket died before the first response byte: not the backend's fault, not a retry
+                        LOG.fine("pooled socket to " + b + " was stale; retrying once on a new connection");
+                        IoUtil.closeQuietly(bs);
+                        staleRetryUsed = true;
                         continue;
                     }
-                    finishLocal(head, rid, 502, startNanos, b, attempts);
-                    return errorKeepAlive(head, bodyPending, 502, "could not connect to backend " + b.id() + ": " + e.getMessage(), rid);
+                    if (oc.retry) {
+                        emptyRetryUsed = true;
+                        excluded.add(b);
+                        ctx.metrics.retries.increment();
+                        continue attempt;
+                    }
+                    release = oc.release;
+                    return oc.keepAlive;
                 }
-                ExchangeOutcome oc = exchange(head, reqFraming, rid, b, bs, websocket, idempotent && !emptyRetryUsed && cfg.retry.retryIdempotentOnEmptyResponse,
-                        continueSent, startNanos, attempts, setCookie);
-                continueSent = oc.continueSent;
-                if (oc.retry) {
-                    emptyRetryUsed = true;
-                    excluded.add(b);
-                    ctx.metrics.retries.increment();
-                    continue;
-                }
-                return oc.keepAlive;
             } finally {
-                IoUtil.closeQuietly(bs);
+                // release (only after the whole response reached the client) before the request stops counting as active
+                if (release && !ctx.shuttingDown()) {
+                    conns.release(b.id(), bs);
+                } else {
+                    IoUtil.closeQuietly(bs);
+                }
                 b.activeRequests().decrementAndGet();
                 ctx.metrics.activeRequests.decrementAndGet();
             }
         }
     }
 
-    private record ExchangeOutcome(boolean keepAlive, boolean retry, boolean continueSent) {
+    /**
+     * @param stale   a pooled socket failed before any response byte: close it and retry once on a new socket
+     * @param release the backend socket may go back to the pool (FR-35)
+     */
+    private record ExchangeOutcome(boolean keepAlive, boolean retry, boolean continueSent, boolean stale, boolean release) {
+        ExchangeOutcome(boolean keepAlive, boolean retry, boolean continueSent) {
+            this(keepAlive, retry, continueSent, false, false);
+        }
+
+        static ExchangeOutcome stale(boolean continueSent) {
+            return new ExchangeOutcome(false, false, continueSent, true, false);
+        }
     }
 
+    /**
+     * @param pooled   {@code bs} came from the pool: a failure before the first response byte is reported as stale
+     * @param poolable the request may keep {@code bs} alive ({@code Connection: keep-alive}) and release it afterwards
+     */
     private ExchangeOutcome exchange(HttpRequestHead head, BodyFraming reqFraming, String rid, Backend b, Socket bs, boolean websocket,
-                                     boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts, String setCookie) throws IOException {
+                                     boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts, String setCookie,
+                                     boolean pooled, boolean poolable) throws IOException {
         InputStream bin = new SocketBufferedInputStream(bs.getInputStream(), 16 * 1024);
         // tracked so a failed write to the backend can be told apart from the client failing to send its body
         TrackingOutputStream bout = new TrackingOutputStream(new BufferedOutputStream(bs.getOutputStream(), 16 * 1024));
         b.totalRequests().increment();
 
         // 2. forward request head + body
-        HttpRequestHead fwd = ctx.rewriter.forRequest(head, ip, rid, websocket);
+        HttpRequestHead fwd = ctx.rewriter.forRequest(head, ip, rid, websocket, poolable);
         try {
             bout.write(fwd.toBytes());
             if (reqFraming.hasBody()) {
@@ -267,6 +319,10 @@ public final class ClientConnection implements Runnable {
             boolean backendSide = !reqFraming.hasBody() || bout.failed;
             if (!backendSide) {
                 return clientBodyFailed(head, rid, e, startNanos, b, attempts, continueSent);
+            }
+            if (pooled) {
+                b.totalRequests().decrement(); // the retry on a new socket counts the request again
+                return ExchangeOutcome.stale(continueSent);
             }
             // backend reset / closed before sending any response byte: same rule as EOF on the response head (§5 step 9)
             LOG.fine("forwarding request to " + b + " failed: " + e);
@@ -308,6 +364,11 @@ public final class ClientConnection implements Runnable {
                 return new ExchangeOutcome(sendError(502, "invalid response from backend " + b.id() + ": " + e.getMessage(), rid,
                         !clientKeepAlive(head)) && clientKeepAlive(head), false, continueSent);
             } catch (IOException e) {
+                if (!anyByte && pooled) {
+                    // idle pooled socket closed or reset by the backend before it answered (§5 step 9, FR-35)
+                    b.totalRequests().decrement();
+                    return ExchangeOutcome.stale(continueSent);
+                }
                 if (!anyByte) {
                     b.recordPassiveFailure();
                     if (mayRetryEmpty && !websocket) {
@@ -389,7 +450,33 @@ public final class ClientConnection implements Runnable {
             return new ExchangeOutcome(false, false, continueSent);
         }
         finish(head, rid, resp.status(), startNanos, b, attempts, bytes);
-        return new ExchangeOutcome(keepAlive, false, continueSent);
+        return new ExchangeOutcome(keepAlive, false, continueSent, false, poolable && reusable(resp, respFraming, b, bin));
+    }
+
+    /**
+     * FR-35 release rule: the response was read completely with self-delimiting framing (Content-Length, chunked or no
+     * body), is HTTP/1.1 without {@code Connection: close}, nothing extra is buffered, the backend is not DOWN and the
+     * LB is not shutting down. Every other case (including UNTIL_CLOSE) closes the socket.
+     */
+    public static boolean reusable(HttpResponseHead resp, BodyFraming respFraming, Backend b, InputStream bin, boolean shuttingDown) throws IOException {
+        if (shuttingDown || b.status() == BackendStatus.DOWN) {
+            return false;
+        }
+        if (respFraming.type() == BodyFraming.Type.UNTIL_CLOSE) {
+            return false;
+        }
+        if (!"HTTP/1.1".equals(resp.version()) || resp.headers().hasToken("Connection", "close")) {
+            return false;
+        }
+        return bin.available() == 0; // unsolicited bytes after the response: framing cannot be trusted
+    }
+
+    private boolean reusable(HttpResponseHead resp, BodyFraming respFraming, Backend b, InputStream bin) {
+        try {
+            return reusable(resp, respFraming, b, bin, ctx.shuttingDown());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ helpers

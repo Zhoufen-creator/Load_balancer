@@ -25,7 +25,16 @@ public final class HeaderRewriter {
         return Ids.isValid(id) ? id : ids.next();
     }
 
+    /** Request head for a one-shot backend socket ({@code Connection: close}, or {@code Upgrade} for WebSocket). */
     public HttpRequestHead forRequest(HttpRequestHead head, String clientIp, String requestId, boolean websocket) {
+        return forRequest(head, clientIp, requestId, websocket, false);
+    }
+
+    /**
+     * @param backendKeepAlive the backend socket may be reused (FR-35): send {@code Connection: keep-alive} instead of
+     *                         {@code close}; ignored for WebSocket upgrades, which always send {@code Connection: Upgrade}
+     */
+    public HttpRequestHead forRequest(HttpRequestHead head, String clientIp, String requestId, boolean websocket, boolean backendKeepAlive) {
         Headers in = head.headers();
         Headers out = new Headers();
         List<String> named = in.tokens("Connection");
@@ -46,7 +55,7 @@ public final class HeaderRewriter {
             }
             out.add(f.name(), f.value());
         }
-        out.add("Connection", websocket ? "Upgrade" : "close");
+        out.add("Connection", websocket ? "Upgrade" : backendKeepAlive ? "keep-alive" : "close");
         List<String> xff = in.getAll("X-Forwarded-For");
         out.add("X-Forwarded-For", xff.isEmpty() ? clientIp : String.join(", ", xff) + ", " + clientIp);
         out.add("X-Forwarded-Proto", "http");
