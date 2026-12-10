@@ -6,6 +6,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var algSel = $('algorithm');
   var cards = {};
+  var HISTORY_MAX = 60;
+  var history = {}; // backend id → last <=60 p95 values (null = no data)
   var rlDirty = false;
   var token = new URLSearchParams(location.search).get('token');
 
@@ -66,7 +68,7 @@
     $('t-5xx').textContent = fmtNum(t.status5xx);
     var seen = {};
     s.backends.forEach(function (b) { seen[b.id] = true; renderBackend(b); });
-    Object.keys(cards).forEach(function (id) { if (!seen[id]) { cards[id].root.remove(); delete cards[id]; } });
+    Object.keys(cards).forEach(function (id) { if (!seen[id]) { cards[id].root.remove(); delete cards[id]; delete history[id]; } });
     if (!rlDirty) {
       $('rl-enabled').checked = s.rateLimit.enabled;
       $('rl-exempt').checked = s.rateLimit.exemptLoopback;
@@ -77,6 +79,45 @@
   }
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+  // Draws p95 history; null entries break the line (gap), never plotted as 0. Y scale = max of visible values.
+  function drawSpark(canvas, hist, color) {
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    var g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    var max = 0, i;
+    for (i = 0; i < hist.length; i++) if (hist[i] !== null && hist[i] > max) max = hist[i];
+    var pad = 3, step = w / (HISTORY_MAX - 1);
+    var x0 = w - (hist.length - 1) * step; // newest sample at right edge
+    function px(k) { return x0 + k * step; }
+    function py(v) { return max > 0 ? h - pad - (v / max) * (h - 2 * pad) : h - pad; }
+    g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 1.5; g.lineJoin = 'round';
+    var run = 0;
+    g.beginPath();
+    for (i = 0; i <= hist.length; i++) {
+      var v = i < hist.length ? hist[i] : null;
+      if (v === null) {
+        if (run === 1) { // isolated sample: draw a dot
+          g.stroke(); g.beginPath();
+          g.arc(px(i - 1), py(hist[i - 1]), 1.5, 0, 2 * Math.PI); g.fill(); g.beginPath();
+        } else if (run > 1) { g.stroke(); g.beginPath(); }
+        run = 0;
+      } else {
+        if (run === 0) g.moveTo(px(i), py(v)); else g.lineTo(px(i), py(v));
+        run++;
+      }
+    }
+    g.stroke();
+    if (max > 0) {
+      g.fillStyle = '#667085'; g.font = '10px system-ui, sans-serif'; g.textBaseline = 'top';
+      g.fillText(max.toFixed(1) + ' ms', 2, 0);
+    }
+  }
 
   function renderBackend(b) {
     var c = cards[b.id];
@@ -97,6 +138,20 @@
        ['share', 'Share of traffic'], ['failures', 'Failures'], ['latency', 'Avg latency']].forEach(function (f) {
         c.kv.appendChild(el('span', '', f[1])); c.fields[f[0]] = el('b'); c.kv.appendChild(c.fields[f[0]]);
       });
+      c.pct = el('div', 'pct');
+      c.pctFields = {};
+      [['p50', 'p50'], ['p95', 'p95'], ['p99', 'p99']].forEach(function (f) {
+        var cell = el('span', 'pct-cell');
+        cell.appendChild(el('span', 'pct-k', f[1]));
+        c.pctFields[f[0]] = el('b', 'pct-v', '–');
+        cell.appendChild(c.pctFields[f[0]]);
+        c.pct.appendChild(cell);
+      });
+      c.root.appendChild(c.pct);
+      c.spark = document.createElement('canvas');
+      c.spark.className = 'spark';
+      c.spark.title = 'p95 latency, last ' + HISTORY_MAX + ' snapshots';
+      c.root.appendChild(c.spark);
       c.share = el('div', 'share'); c.shareBar = el('div'); c.share.appendChild(c.shareBar); c.root.appendChild(c.share);
       c.shareBar.style.background = COLORS[b.id] || '#1565c0';
       var w = el('div', 'weight');
@@ -135,6 +190,15 @@
     c.fields.failures.textContent = b.failures;
     c.fields.latency.textContent = b.latencyMsEwma === null ? '–' : b.latencyMsEwma.toFixed(1) + ' ms';
     c.shareBar.style.width = (b.share * 100).toFixed(1) + '%';
+    var lm = b.latencyMs;
+    var hasLat = lm !== null && lm !== undefined && typeof lm.p95 === 'number';
+    ['p50', 'p95', 'p99'].forEach(function (k) {
+      c.pctFields[k].textContent = hasLat && typeof lm[k] === 'number' ? lm[k].toFixed(1) + ' ms' : '–';
+    });
+    var hist = history[b.id] || (history[b.id] = []);
+    hist.push(hasLat ? lm.p95 : null);
+    if (hist.length > HISTORY_MAX) hist.splice(0, hist.length - HISTORY_MAX);
+    drawSpark(c.spark, hist, COLORS[b.id] || '#1565c0');
     if (!c.weight.dataset.dirty && document.activeElement !== c.weight) c.weight.value = b.weight;
     if (b.lastProbe) {
       c.probe.textContent = 'Last probe: ' + (b.lastProbe.ok ? 'OK' : 'FAIL' + (b.lastProbe.error ? ' (' + b.lastProbe.error + ')' : '')) +
