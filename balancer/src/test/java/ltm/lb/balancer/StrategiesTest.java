@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.RequestContext;
 import ltm.lb.balancer.strategy.IpHash;
-import ltm.lb.balancer.strategy.LeastConnections;
+import ltm.lb.balancer.strategy.LeastActiveRequests;
 import ltm.lb.balancer.strategy.LoadBalancingStrategy;
 import ltm.lb.balancer.strategy.RoundRobin;
 import ltm.lb.balancer.strategy.Strategies;
@@ -72,20 +72,20 @@ class StrategiesTest {
     }
 
     @Test
-    void leastConnections() {
+    void leastActiveRequests() {
         List<Backend> c = abc(1, 1, 1);
         c.get(0).activeRequests().set(5);
         c.get(1).activeRequests().set(1);
         c.get(2).activeTunnels().set(3);
-        assertEquals("B", new LeastConnections().select(c, CTX).orElseThrow().id());
+        assertEquals("B", new LeastActiveRequests().select(c, CTX).orElseThrow().id());
         // weighted: A load 4 weight 4 (=1) beats B load 2 weight 1 (=2)
         List<Backend> w = abc(4, 1, 1);
         w.get(0).activeRequests().set(4);
         w.get(1).activeRequests().set(2);
         w.get(2).activeRequests().set(2);
-        assertEquals("A", new LeastConnections().select(w, CTX).orElseThrow().id());
+        assertEquals("A", new LeastActiveRequests().select(w, CTX).orElseThrow().id());
         // ties rotate
-        assertEquals("ABCABC", seq(new LeastConnections(), abc(1, 1, 1), 6));
+        assertEquals("ABCABC", seq(new LeastActiveRequests(), abc(1, 1, 1), 6));
     }
 
     @Test
@@ -114,6 +114,17 @@ class StrategiesTest {
             }
         }
         assertTrue(moved > 200 && moved < 470, "about a third of clients were on B: " + moved);
+    }
+
+    @Test
+    void byNameMapsLegacyAlias() {
+        assertEquals("LEAST_ACTIVE_REQUESTS", Strategies.byName("LEAST_CONNECTIONS").name());
+        assertEquals("LEAST_ACTIVE_REQUESTS", Strategies.byName("LEAST_ACTIVE_REQUESTS").name());
+        assertEquals("LEAST_ACTIVE_REQUESTS", Strategies.canonicalName("LEAST_CONNECTIONS"));
+        assertTrue(Strategies.NAMES.contains("LEAST_ACTIVE_REQUESTS"));
+        assertTrue(!Strategies.NAMES.contains("LEAST_CONNECTIONS"));
+        assertTrue(Strategies.isKnown("LEAST_CONNECTIONS"));
+        assertTrue(!Strategies.isKnown("NOPE"));
     }
 
     @Test

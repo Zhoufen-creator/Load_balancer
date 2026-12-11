@@ -537,7 +537,7 @@ class LoadBalancerIT {
         assertEquals("ALGORITHM_CHANGED", c.nextEvent("ALGORITHM_CHANGED", 1000).get("kind").getAsString());
         waitUntil(() -> {
             try {
-                return "LEAST_CONNECTIONS".equals(c.next("snapshot", 1500).get("algorithm").getAsString());
+                return "LEAST_ACTIVE_REQUESTS".equals(c.next("snapshot", 1500).get("algorithm").getAsString());
             } catch (InterruptedException e) {
                 throw new RuntimeException(e);
             }

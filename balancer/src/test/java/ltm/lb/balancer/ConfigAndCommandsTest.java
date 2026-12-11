@@ -114,7 +114,7 @@ class ConfigAndCommandsTest {
         Map<String, Object> a = cmd("{\"type\":\"command\",\"id\":\"c-1\",\"action\":\"set_algorithm\",\"params\":{\"algorithm\":\"LEAST_CONNECTIONS\"}}");
         assertEquals(true, a.get("ok"));
         assertEquals("c-1", a.get("id"));
-        assertEquals("LEAST_CONNECTIONS", pool.strategy().name());
+        assertEquals("LEAST_ACTIVE_REQUESTS", pool.strategy().name());
         assertEquals("ALGORITHM_CHANGED", events.get(0).kind());
         assertEquals("ROUND_ROBIN", events.get(0).data().get("from"));
 

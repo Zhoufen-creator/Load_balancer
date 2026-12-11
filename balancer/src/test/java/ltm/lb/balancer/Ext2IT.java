@@ -619,7 +619,7 @@ class Ext2IT {
         Collector c = new Collector();
         WebSocket admin = adminWs(c);
         commandWithParams(admin, c, "set_algorithm", "{\"algorithm\":\"LEAST_CONNECTIONS\"}");
-        waitUntil(() -> "LEAST_CONNECTIONS".equals(lb.pool().strategy().name()), 2000, "strategy switched to LEAST_CONNECTIONS");
+        waitUntil(() -> "LEAST_ACTIVE_REQUESTS".equals(lb.pool().strategy().name()), 2000, "strategy switched to LEAST_CONNECTIONS");
 
         // one in-flight request on the pinned backend: least connections alone would now avoid it
         CompletableFuture<HttpResponse<String>> slow = http.sendAsync(HttpRequest.newBuilder(URI.create(url("/slow?ms=1500")))
