@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 
@@ -20,13 +21,22 @@ import ltm.lb.common.server.MiniHttpServer.Response;
 public final class BackendApp {
     private static final Logger LOG = Logger.getLogger(BackendApp.class.getName());
 
-    public record Options(String id, String host, int port, String color, int delayMs, int maxConcurrent, String register) {
+    public record Options(String id, String host, int port, String color, int delayMs, int maxConcurrent, int cpuWorkMs,
+            String register) {
+        /** Options without CPU work (cpuWorkMs = 0). */
+        public Options(String id, String host, int port, String color, int delayMs, int maxConcurrent, String register) {
+            this(id, host, port, color, delayMs, maxConcurrent, 0, register);
+        }
     }
 
     private final Options opts;
     private final FaultState fault;
     private final Semaphore capacity;
     private final AtomicLong requestCount = new AtomicLong();
+    /** Business requests holding or waiting for a permit (API.md §4.5). */
+    private final AtomicInteger inFlight = new AtomicInteger();
+    private final CpuWork cpuWork;
+    private final MetricsEndpoint metrics;
     private final long startNanos = System.nanoTime();
     private final LiveSocketHub live;
     private final MiniHttpServer server;
@@ -37,6 +47,8 @@ public final class BackendApp {
         this.opts = opts;
         this.fault = new FaultState(opts.delayMs());
         this.capacity = opts.maxConcurrent() > 0 ? new Semaphore(opts.maxConcurrent(), true) : null;
+        this.cpuWork = new CpuWork(opts.cpuWorkMs());
+        this.metrics = new MetricsEndpoint(opts.id(), startNanos, opts.maxConcurrent(), inFlight::get, requestCount::get);
         this.live = new LiveSocketHub(opts.id(), opts.color(), startNanos);
         this.server = new MiniHttpServer("backend-" + opts.id());
         server.decorator((req, resp) -> resp.headers().set("X-Served-By", opts.id()));
@@ -44,18 +56,21 @@ public final class BackendApp {
         server.route("GET", "/index.html", r -> work(r, this::page));
         server.staticFiles("/static/", "public");
         server.route("GET", "/health", this::health);
+        server.route("GET", "/metrics", metrics::handle);
         server.route("GET", "/api/info", r -> work(r, this::info));
         server.route("GET", "/api/headers", r -> work(r, this::headers));
         server.route("GET", "/slow", this::slow);
         server.route("POST", "/echo", r -> work(r, this::echo));
         server.route("POST", "/admin/health", this::adminHealth);
         server.route("POST", "/admin/delay", this::adminDelay);
+        server.route("POST", "/admin/cpu-work", this::adminCpuWork);
         server.websocket("/ws/live", live);
     }
 
     public BackendApp start() throws IOException {
         server.start(opts.host(), opts.port());
         live.start();
+        metrics.start();
         if (opts.register() != null) {
             registerClient = new RegisterClient(opts.register(), opts.id(), opts.host(), server.port(),
                     requestCount::get, live::clients);
@@ -76,6 +91,15 @@ public final class BackendApp {
         return fault;
     }
 
+    public CpuWork cpuWork() {
+        return cpuWork;
+    }
+
+    /** Business requests currently holding or waiting for a permit. */
+    public int inFlight() {
+        return inFlight.get();
+    }
+
     /** Graceful stop: refuse new connections, let in-flight requests finish (≤ 2 s), close WebSockets with 1001. */
     public void stop() {
         if (registerClient != null) {
@@ -84,6 +108,7 @@ public final class BackendApp {
         server.stopAccepting();
         server.awaitIdle(2000);
         live.stop();
+        metrics.stop();
         server.stop();
     }
 
@@ -93,6 +118,7 @@ public final class BackendApp {
             registerClient.kill();
         }
         live.stop();
+        metrics.stop();
         server.stop();
     }
 
@@ -102,22 +128,31 @@ public final class BackendApp {
         Response run(Request r) throws Exception;
     }
 
-    /** Applies the finite capacity and the artificial delay, then counts the request. */
+    /**
+     * Business request pipeline (ARCHITECTURE §16): acquire permit → CPU work → artificial delay → respond →
+     * release permit. {@code inFlight} covers the whole span, including the wait for the permit.
+     */
     private Response work(Request r, Work w) throws Exception {
-        if (capacity != null) {
-            capacity.acquire();
-        }
+        inFlight.incrementAndGet();
         try {
-            int d = fault.delayMs();
-            if (d > 0) {
-                Thread.sleep(d);
-            }
-            requestCount.incrementAndGet();
-            return w.run(r);
-        } finally {
             if (capacity != null) {
-                capacity.release();
+                capacity.acquire();
             }
+            try {
+                cpuWork.run();
+                int d = fault.delayMs();
+                if (d > 0) {
+                    Thread.sleep(d);
+                }
+                requestCount.incrementAndGet();
+                return w.run(r);
+            } finally {
+                if (capacity != null) {
+                    capacity.release();
+                }
+            }
+        } finally {
+            inFlight.decrementAndGet();
         }
     }
 
@@ -243,6 +278,28 @@ public final class BackendApp {
         return Response.json(200, m);
     }
 
+    private Response adminCpuWork(Request r) {
+        Response f = forbidThroughLb(r);
+        if (f != null) {
+            return f;
+        }
+        int ms;
+        try {
+            ms = Integer.parseInt(r.param("ms"));
+        } catch (NumberFormatException e) {
+            return Response.text(400, "400 Bad Request: ms must be an integer\n");
+        }
+        if (ms < 0 || ms > CpuWork.MAX_MS) {
+            return Response.text(400, "400 Bad Request: ms must be 0.." + CpuWork.MAX_MS + "\n");
+        }
+        cpuWork.ms(ms);
+        LOG.info("backend " + opts.id() + " cpuWorkMs=" + ms);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", opts.id());
+        m.put("cpuWorkMs", ms);
+        return Response.json(200, m);
+    }
+
     // ------------------------------------------------------------------ main
 
     static String defaultColor(String id) {
@@ -262,6 +319,7 @@ public final class BackendApp {
         String color = null;
         int delay = 0;
         int maxc = 0;
+        int cpuWorkMs = 0;
         String register = null;
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
@@ -273,6 +331,7 @@ public final class BackendApp {
                 case "--color" -> { color = req(a, v); i++; }
                 case "--delay-ms" -> { delay = Integer.parseInt(req(a, v)); i++; }
                 case "--max-concurrent" -> { maxc = Integer.parseInt(req(a, v)); i++; }
+                case "--cpu-work-ms" -> { cpuWorkMs = CpuWork.check(Integer.parseInt(req(a, v))); i++; }
                 case "--register" -> { register = req(a, v); i++; }
                 default -> throw new IllegalArgumentException("unknown argument " + a);
             }
@@ -283,7 +342,7 @@ public final class BackendApp {
         if (register != null) {
             RegisterClient.parse(register);
         }
-        return new Options(id, host, port, color == null ? defaultColor(id) : color, delay, maxc, register);
+        return new Options(id, host, port, color == null ? defaultColor(id) : color, delay, maxc, cpuWorkMs, register);
     }
 
     private static String req(String flag, String v) {
@@ -300,7 +359,7 @@ public final class BackendApp {
             o = parseArgs(args);
         } catch (RuntimeException e) {
             System.err.println("error: " + e.getMessage());
-            System.err.println("usage: java -jar backend.jar --id B --port 9002 [--host 0.0.0.0] [--color #2e7d32] [--delay-ms 0] [--max-concurrent 0] [--register ws://127.0.0.1:8081/ws/register]");
+            System.err.println("usage: java -jar backend.jar --id B --port 9002 [--host 0.0.0.0] [--color #2e7d32] [--delay-ms 0] [--max-concurrent 0] [--cpu-work-ms 0] [--register ws://127.0.0.1:8081/ws/register]");
             System.exit(2);
             return;
         }
@@ -317,6 +376,6 @@ public final class BackendApp {
             app.stop();
         }, "shutdown"));
         LOG.info("backend " + o.id() + " listening on " + o.host() + ":" + app.port() + " color=" + o.color()
-                + " delayMs=" + o.delayMs() + " maxConcurrent=" + o.maxConcurrent());
+                + " delayMs=" + o.delayMs() + " maxConcurrent=" + o.maxConcurrent() + " cpuWorkMs=" + o.cpuWorkMs());
     }
 }
