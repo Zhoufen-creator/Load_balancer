@@ -194,6 +194,57 @@ class BackendHttpTest(AioHTTPTestCase):
         self.assertEqual(405, r.status)
 
 
+METRIC_KEYS = ["id", "ts", "cpu", "cpuCores", "memUsedBytes", "memMaxBytes", "mem", "inFlight", "capacity",
+               "requestCount", "uptimeSec"]
+
+
+class MetricsTest(AioHTTPTestCase):
+    async def get_application(self):
+        return backend.create_app("P")
+
+    async def test_metrics_fields_and_ranges(self):
+        r = await self.client.get("/metrics", headers={"X-Forwarded-For": "10.0.0.1"})
+        self.assertEqual(200, r.status)
+        self.assertEqual("P", r.headers["X-Served-By"])
+        m = await r.json()
+        self.assertEqual(METRIC_KEYS, list(m.keys()))
+        self.assertEqual("P", m["id"])
+        self.assertTrue(m["cpu"] is None or 0 <= m["cpu"] <= 1)
+        self.assertGreaterEqual(m["cpuCores"], 1)
+        self.assertGreater(m["memUsedBytes"], 0)
+        self.assertGreaterEqual(m["memMaxBytes"], m["memUsedBytes"])
+        self.assertTrue(0 < m["mem"] <= 1)
+        self.assertEqual(0, m["inFlight"])
+        self.assertIsNone(m["capacity"])
+        self.assertEqual(0, m["requestCount"])
+        self.assertGreaterEqual(m["uptimeSec"], 0)
+        await self.client.get("/api/info")
+        self.assertEqual(1, (await (await self.client.get("/metrics")).json())["requestCount"])
+
+    async def test_cpu_work_not_supported(self):
+        self.assertEqual(404, (await self.client.post("/admin/cpu-work?ms=5")).status)
+
+
+class MetricsCapacityTest(AioHTTPTestCase):
+    async def get_application(self):
+        return backend.create_app("Q", delay_ms=400, max_concurrent=1)
+
+    async def test_capacity_and_in_flight_while_permit_busy(self):
+        self.assertEqual(1, (await (await self.client.get("/metrics")).json())["capacity"])
+        busy = [asyncio.ensure_future(self.client.get("/api/info")) for _ in range(2)]
+        await asyncio.sleep(0.1)
+        t0 = time.monotonic()
+        r = await self.client.get("/metrics")
+        self.assertEqual(200, r.status)
+        self.assertLess(time.monotonic() - t0, 0.3)
+        m = await r.json()
+        self.assertGreaterEqual(m["inFlight"], 1)
+        self.assertEqual(2, m["inFlight"])
+        for f in busy:
+            await f
+        self.assertEqual(0, (await (await self.client.get("/metrics")).json())["inFlight"])
+
+
 class BackendColorTest(AioHTTPTestCase):
     async def get_application(self):
         return backend.create_app("B")
