@@ -85,6 +85,100 @@ class ConfigAndCommandsTest {
         assertThrows(ConfigLoader.ConfigException.class, () -> ConfigLoader.parse("{" + backends + ",\"backendPool\":null}"));
     }
 
+    private static final String ONE_BACKEND = "\"backends\":[{\"id\":\"A\",\"host\":\"127.0.0.1\",\"port\":9001}]";
+
+    @Test
+    void metricsAndScoringDefaultsWhenMissing() throws Exception {
+        LbConfig c = ConfigLoader.parse("{" + ONE_BACKEND + "}");
+        assertTrue(c.metrics.enabled);
+        assertEquals("/metrics", c.metrics.path);
+        assertEquals(1000, c.metrics.intervalMs);
+        assertEquals(500, c.metrics.timeoutMs);
+        assertEquals(0.3, c.metrics.ewmaAlpha, 1e-9);
+        assertEquals(0.35, c.scoring.weights.cpu, 1e-9);
+        assertEquals(0.15, c.scoring.weights.mem, 1e-9);
+        assertEquals(0.30, c.scoring.weights.load, 1e-9);
+        assertEquals(0.20, c.scoring.weights.latency, 1e-9);
+        assertEquals("P2C", c.scoring.selection);
+        assertEquals(200, c.scoring.latencyRefMs, 1e-9);
+        assertEquals(8, c.scoring.defaultCapacity, 1e-9);
+        assertEquals(0.90, c.scoring.memGuard, 1e-9);
+        assertEquals(3000, c.scoring.metricStaleMs);
+        assertEquals(10000, c.scoring.latencyStaleMs);
+        LbConfig partial = ConfigLoader.parse("{" + ONE_BACKEND + ",\"scoring\":{\"selection\":\"BEST\"}}");
+        assertEquals("BEST", partial.scoring.selection);
+        assertEquals(0.35, partial.scoring.weights.cpu, 1e-9);
+    }
+
+    @Test
+    void weightsAreNormalizedOnLoad() throws Exception {
+        LbConfig c = ConfigLoader.parse("{" + ONE_BACKEND
+                + ",\"scoring\":{\"weights\":{\"cpu\":2,\"mem\":1,\"load\":2,\"latency\":1}}}");
+        assertEquals(1.0 / 3, c.scoring.weights.cpu, 0.001);
+        assertEquals(1.0 / 6, c.scoring.weights.mem, 0.001);
+        assertEquals(1.0 / 3, c.scoring.weights.load, 0.001);
+        assertEquals(1.0 / 6, c.scoring.weights.latency, 0.001);
+        double[] n = LbConfig.Weights.normalize(2, 1, 2, 1);
+        assertEquals(1.0, n[0] + n[1] + n[2] + n[3], 1e-9);
+        assertThrows(IllegalArgumentException.class, () -> LbConfig.Weights.normalize(0, 0, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> LbConfig.Weights.normalize(1, -1, 1, 1));
+    }
+
+    @Test
+    void invalidWeightsAreRejected() {
+        for (String w : new String[] {"{\"cpu\":0,\"mem\":0,\"load\":0,\"latency\":0}",
+                "{\"cpu\":1,\"mem\":-0.5,\"load\":1,\"latency\":1}"}) {
+            ConfigLoader.ConfigException ex = assertThrows(ConfigLoader.ConfigException.class,
+                    () -> ConfigLoader.parse("{" + ONE_BACKEND + ",\"scoring\":{\"weights\":" + w + "}}"));
+            assertTrue(ex.problems().stream().anyMatch(s -> s.contains("scoring.weights")), ex.problems().toString());
+        }
+    }
+
+    @Test
+    void validatorReportsAllMetricsAndScoringErrorsAtOnce() {
+        LbConfig c = new LbConfig();
+        c.backends.add(new LbConfig.BackendDef("A", "127.0.0.1", 9001, 1));
+        c.metrics.intervalMs = 100;
+        c.metrics.timeoutMs = 100;
+        c.metrics.ewmaAlpha = 0;
+        c.scoring.weights = new LbConfig.Weights(0, 0, 0, 0);
+        c.scoring.selection = "RANDOM";
+        c.scoring.latencyRefMs = 0;
+        c.scoring.defaultCapacity = 0.5;
+        c.scoring.memGuard = 1.5;
+        c.scoring.metricStaleMs = 100;
+        c.scoring.latencyStaleMs = 0;
+        List<String> e = ConfigValidator.validate(c);
+        for (String k : new String[] {"metrics.intervalMs", "metrics.timeoutMs", "metrics.ewmaAlpha", "scoring.weights",
+                "scoring.selection", "scoring.latencyRefMs", "scoring.defaultCapacity", "scoring.memGuard",
+                "scoring.metricStaleMs", "scoring.latencyStaleMs"}) {
+            assertTrue(e.stream().anyMatch(s -> s.contains(k)), k + " missing in " + e);
+        }
+        assertEquals(10, e.size(), e.toString());
+        c.metrics.intervalMs = 20000;
+        c.metrics.timeoutMs = 500;
+        c.metrics.ewmaAlpha = 1.5;
+        c.scoring.metricStaleMs = 30000;
+        e = ConfigValidator.validate(c);
+        assertTrue(e.stream().anyMatch(s -> s.contains("metrics.intervalMs")), e.toString());
+        assertTrue(e.stream().anyMatch(s -> s.contains("metrics.ewmaAlpha")), e.toString());
+        c.metrics = null;
+        assertEquals(List.of("config sections must not be null"), ConfigValidator.validate(c));
+    }
+
+    @Test
+    void shippedConfigsHaveMetricsAndScoring() throws Exception {
+        for (String f : new String[] {"lb.json", "lb-demo.json"}) {
+            LbConfig c = ConfigLoader.load(Path.of("..", "config", f));
+            assertEquals("ROUND_ROBIN", c.algorithm, f);
+            assertEquals("/metrics", c.metrics.path, f);
+            assertEquals(1000, c.metrics.intervalMs, f);
+            assertEquals("P2C", c.scoring.selection, f);
+            assertEquals(1.0, c.scoring.weights.cpu + c.scoring.weights.mem + c.scoring.weights.load
+                    + c.scoring.weights.latency, 1e-9, f);
+        }
+    }
+
     @Test
     void invalidJson() {
         assertThrows(ConfigLoader.ConfigException.class, () -> ConfigLoader.parse("{not json"));
