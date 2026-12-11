@@ -20,7 +20,7 @@ public final class ConfigValidator {
         List<String> e = new ArrayList<>();
         if (c.listen == null || c.admin == null || c.healthCheck == null || c.timeouts == null || c.limits == null
                 || c.retry == null || c.rateLimit == null || c.logging == null || c.stickyCookie == null
-                || c.backendPool == null) {
+                || c.backendPool == null || c.metrics == null || c.scoring == null || c.scoring.weights == null) {
             e.add("config sections must not be null");
             return e;
         }
@@ -103,6 +103,46 @@ public final class ConfigValidator {
         }
         if (!(c.rateLimit.refillPerSecond > 0)) {
             e.add("rateLimit.refillPerSecond must be > 0");
+        }
+        var m = c.metrics;
+        if (m.path == null || !m.path.startsWith("/")) {
+            e.add("metrics.path must start with '/'");
+        }
+        if (m.intervalMs < 200 || m.intervalMs > 10000) {
+            e.add("metrics.intervalMs must be 200..10000 (got " + m.intervalMs + ")");
+        }
+        if (m.timeoutMs <= 0) {
+            e.add("metrics.timeoutMs must be > 0 (got " + m.timeoutMs + ")");
+        }
+        if (m.timeoutMs >= m.intervalMs) {
+            e.add("metrics.timeoutMs (" + m.timeoutMs + ") must be < metrics.intervalMs (" + m.intervalMs + ")");
+        }
+        if (!(m.ewmaAlpha > 0 && m.ewmaAlpha <= 1)) {
+            e.add("metrics.ewmaAlpha must be > 0 and <= 1 (got " + m.ewmaAlpha + ")");
+        }
+        var s = c.scoring;
+        var w = s.weights;
+        if (!LbConfig.Weights.isValid(w.cpu, w.mem, w.load, w.latency)) {
+            e.add("scoring.weights must each be >= 0 and not all 0 (got cpu=" + w.cpu + ", mem=" + w.mem
+                    + ", load=" + w.load + ", latency=" + w.latency + ")");
+        }
+        if (!"P2C".equals(s.selection) && !"BEST".equals(s.selection)) {
+            e.add("scoring.selection must be P2C or BEST (got " + s.selection + ")");
+        }
+        if (!(s.latencyRefMs > 0)) {
+            e.add("scoring.latencyRefMs must be > 0 (got " + s.latencyRefMs + ")");
+        }
+        if (!(s.defaultCapacity >= 1)) {
+            e.add("scoring.defaultCapacity must be >= 1 (got " + s.defaultCapacity + ")");
+        }
+        if (!(s.memGuard > 0 && s.memGuard <= 1)) {
+            e.add("scoring.memGuard must be > 0 and <= 1 (got " + s.memGuard + ")");
+        }
+        if (s.metricStaleMs <= m.intervalMs) {
+            e.add("scoring.metricStaleMs (" + s.metricStaleMs + ") must be > metrics.intervalMs (" + m.intervalMs + ")");
+        }
+        if (s.latencyStaleMs <= 0) {
+            e.add("scoring.latencyStaleMs must be > 0 (got " + s.latencyStaleMs + ")");
         }
         try {
             Level.parse(c.logging.level);

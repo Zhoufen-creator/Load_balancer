@@ -13,5 +13,15 @@
   "retry": { "maxAttempts": 3, "retryIdempotentOnEmptyResponse": true },
   "rateLimit": { "enabled": true, "capacity": 10, "refillPerSecond": 5, "exemptLoopback": true },
   "stickyCookie": { "enabled": false, "name": "LB_STICKY" },
+  "metrics": { "enabled": true, "path": "/metrics", "intervalMs": 1000, "timeoutMs": 500, "ewmaAlpha": 0.3 },
+  "scoring": {
+    "weights": { "cpu": 0.35, "mem": 0.15, "load": 0.30, "latency": 0.20 },
+    "selection": "P2C",
+    "latencyRefMs": 200,
+    "defaultCapacity": 8,
+    "memGuard": 0.90,
+    "metricStaleMs": 3000,
+    "latencyStaleMs": 10000
+  },
   "logging": { "dir": "logs", "level": "INFO", "accessLog": true }
 }

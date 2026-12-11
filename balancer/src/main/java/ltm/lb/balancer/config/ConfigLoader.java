@@ -52,6 +52,7 @@ public final class ConfigLoader {
         if (!problems.isEmpty()) {
             throw new ConfigException(problems);
         }
+        c.scoring.weights = c.scoring.weights.normalized();
         return c;
     }
 }
