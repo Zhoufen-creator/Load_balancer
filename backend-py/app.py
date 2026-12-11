@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
+import psutil
 from aiohttp import WSCloseCode, WSMsgType, web
 
 LOG = logging.getLogger("backend-py")
@@ -77,7 +78,12 @@ class Backend:
         self.healthy = True
         self.request_count = 0
         self.start = time.monotonic()
+        self.max_concurrent = max_concurrent
         self.semaphore = asyncio.Semaphore(max_concurrent) if max_concurrent > 0 else None
+        self.in_flight = 0
+        self.proc = psutil.Process()
+        self.cpu_cores = psutil.cpu_count() or 1
+        self.proc.cpu_percent(None)  # prime: the first /metrics call then measures since startup
         self.sessions: dict[web.WebSocketResponse, tuple[str, float]] = {}
         self.session_seq = 0
         self.ticker: Optional[asyncio.Task] = None
@@ -92,10 +98,14 @@ class Backend:
     async def work(self, request: web.Request,
                    fn: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
         """Applies the finite capacity and the artificial delay, then counts the request."""
-        if self.semaphore is not None:
-            async with self.semaphore:
-                return await self._delayed(request, fn)
-        return await self._delayed(request, fn)
+        self.in_flight += 1
+        try:
+            if self.semaphore is not None:
+                async with self.semaphore:
+                    return await self._delayed(request, fn)
+            return await self._delayed(request, fn)
+        finally:
+            self.in_flight -= 1
 
     async def _delayed(self, request, fn):
         d = self.delay_ms
@@ -202,6 +212,34 @@ class Backend:
         body = await request.read()
         ct = request.headers.get("Content-Type") or "application/octet-stream"
         return web.Response(status=200, body=body, headers={"Content-Type": ct})
+
+    async def metrics(self, request: web.Request) -> web.StreamResponse:
+        """GET /metrics (API.md 4.5, D-020): no delay, no permit; only reads counters."""
+        resp = json_response(200, self.metrics_snapshot())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def metrics_snapshot(self) -> dict:
+        try:
+            cpu: Optional[float] = min(1.0, max(0.0, self.proc.cpu_percent(None) / 100.0 / self.cpu_cores))
+        except psutil.Error:
+            cpu = None
+        used = self.proc.memory_info().rss
+        total = psutil.virtual_memory().total
+        mem = min(1.0, max(0.0, used / total)) if total > 0 else 0.0
+        return {
+            "id": self.id,
+            "ts": iso_now(),
+            "cpu": cpu,
+            "cpuCores": self.cpu_cores,
+            "memUsedBytes": used,
+            "memMaxBytes": total,
+            "mem": mem,
+            "inFlight": self.in_flight,
+            "capacity": self.max_concurrent if self.max_concurrent > 0 else None,
+            "requestCount": self.request_count,
+            "uptimeSec": self.uptime_sec(),
+        }
 
     @staticmethod
     def _forbid_through_lb(request: web.Request) -> Optional[web.Response]:
@@ -368,6 +406,7 @@ def create_app(backend_id: str, color: Optional[str] = None, delay_ms: int = 0, 
     r.add_get("/api/info", b.info)
     r.add_get("/api/headers", b.headers)
     r.add_get("/slow", b.slow)
+    r.add_get("/metrics", b.metrics)
     r.add_post("/echo", b.echo)
     r.add_post("/admin/health", b.admin_health)
     r.add_post("/admin/delay", b.admin_delay)
