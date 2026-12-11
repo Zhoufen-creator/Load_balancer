@@ -96,10 +96,11 @@ public final class CommandHandler {
         if (alg == null) {
             throw new CommandError("BAD_REQUEST", "params.algorithm is required");
         }
-        if (!Strategies.NAMES.contains(alg)) {
+        if (!Strategies.isKnown(alg)) {
             throw new CommandError("INVALID_VALUE", "unknown algorithm '" + alg + "'; expected one of " + Strategies.NAMES);
         }
-        LoadBalancingStrategy prev = pool.setStrategy(Strategies.create(alg));
+        alg = Strategies.canonicalName(alg);
+        LoadBalancingStrategy prev = pool.setStrategy(Strategies.byName(alg));
         LOG.info("algorithm changed " + prev.name() + " -> " + alg);
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("from", prev.name());

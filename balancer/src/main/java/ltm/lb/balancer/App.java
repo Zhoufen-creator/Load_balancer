@@ -75,7 +75,7 @@ public final class App {
                    dashboard  : http://%s:%d/
                    algorithm  : %s   backends: %d   health: every %d ms
                 ==================================================================""".formatted(
-                configPath, dataHost, lb.port(), cfg.listen.host, cfg.admin.host, lb.adminPort(), cfg.algorithm, cfg.backends.size(),
+                configPath, dataHost, lb.port(), cfg.listen.host, cfg.admin.host, lb.adminPort(), ltm.lb.balancer.strategy.Strategies.canonicalName(cfg.algorithm), cfg.backends.size(),
                 cfg.healthCheck.intervalMs));
     }
 

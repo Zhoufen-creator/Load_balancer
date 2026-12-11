@@ -8,13 +8,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.RequestContext;
 
-/** Weighted least connections: minimum (activeRequests + activeTunnels) / weight; ties rotate. */
-public final class LeastConnections implements LoadBalancingStrategy {
+/** Weighted least active requests: minimum (activeRequests + activeTunnels) / weight; ties rotate. */
+public final class LeastActiveRequests implements LoadBalancingStrategy {
     private final AtomicInteger tie = new AtomicInteger();
 
     @Override
     public String name() {
-        return "LEAST_CONNECTIONS";
+        return "LEAST_ACTIVE_REQUESTS";
     }
 
     @Override

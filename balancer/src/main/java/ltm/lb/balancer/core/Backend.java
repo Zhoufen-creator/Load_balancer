@@ -103,7 +103,7 @@ public final class Backend {
         return activeTunnels;
     }
 
-    /** Load used by LEAST_CONNECTIONS. */
+    /** Load used by LEAST_ACTIVE_REQUESTS. */
     public int load() {
         return activeRequests.get() + activeTunnels.get();
     }

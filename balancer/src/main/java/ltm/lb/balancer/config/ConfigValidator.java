@@ -38,7 +38,7 @@ public final class ConfigValidator {
         if (c.admin.snapshotIntervalMs < 100 || c.admin.snapshotIntervalMs > 5000) {
             e.add("admin.snapshotIntervalMs must be 100..5000 (got " + c.admin.snapshotIntervalMs + ")");
         }
-        if (c.algorithm == null || !Strategies.NAMES.contains(c.algorithm)) {
+        if (c.algorithm == null || !Strategies.isKnown(c.algorithm)) {
             e.add("algorithm must be one of " + Strategies.NAMES + " (got " + c.algorithm + ")");
         }
         if (c.backends == null || c.backends.isEmpty()) {

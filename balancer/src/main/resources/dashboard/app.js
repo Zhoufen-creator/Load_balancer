@@ -42,10 +42,12 @@
     else toast('✘ ' + label + ': ' + (m.error ? m.error.code + ' – ' + m.error.message : 'failed'), true);
   }
 
+  var ALG_LABELS = { LEAST_ACTIVE_REQUESTS: 'Least Active Requests', DYNAMIC_WEIGHTED_SCORING: 'Dynamic Weighted Scoring' };
+
   function onHello(m) {
     algSel.innerHTML = '';
     m.algorithms.forEach(function (a) {
-      var o = document.createElement('option'); o.value = a; o.textContent = a; algSel.appendChild(o);
+      var o = document.createElement('option'); o.value = a; o.textContent = ALG_LABELS[a] || a; algSel.appendChild(o);
     });
     $('events').innerHTML = '';
   }
