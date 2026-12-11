@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.LongAdder;
 
 import ltm.lb.balancer.metrics.LatencyEwma;
 import ltm.lb.balancer.metrics.LatencyHistogram;
+import ltm.lb.balancer.monitor.BackendMetrics;
 import ltm.lb.common.util.Clock;
 import ltm.lb.common.util.IoUtil;
 
@@ -32,6 +33,8 @@ public final class Backend {
     private final LatencyHistogram latencyHistogram;
     private final Set<Closeable> tunnels = ConcurrentHashMap.newKeySet();
     private volatile Runnable passiveFailureListener = () -> { };
+    /** V2 pulled metrics; per instance, so a re-added backend with the same id starts empty. */
+    private final BackendMetrics metrics = new BackendMetrics();
 
     public Backend(String id, String host, int port, int weight) {
         this(id, host, port, weight, Clock.SYSTEM);
@@ -129,6 +132,11 @@ public final class Backend {
     public void recordLatency(double ms) {
         latency.record(ms);
         latencyHistogram.record(ms);
+    }
+
+    /** Metrics pulled from this backend's {@code /metrics} by {@code MetricsCollector}. */
+    public BackendMetrics metrics() {
+        return metrics;
     }
 
     public void registerTunnel(Closeable t) {
