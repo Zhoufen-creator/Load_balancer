@@ -90,7 +90,15 @@ public final class DynamicWeightedScoring implements LoadBalancingStrategy {
         return kept;
     }
 
-    /** Two distinct uniform picks; lower S wins, tie → lower L, tie → random. Scores exactly two backends. */
+    /**
+     * Scores closer than this count as a tie in P2C. Healthy idle backends differ by ~0.001–0.005 (latency jitter of a
+     * few ms); a strict comparison then sends a whole 1/3 of the pairs to whichever is ahead by noise, so traffic swings
+     * between servers and the one that is behind by noise gets nothing. A genuinely loaded backend differs by 0.03+
+     * (one more in-flight request with K 8 adds 0.033 to S), so it is still avoided.
+     */
+    public static final double P2C_TIE_BAND = 0.02;
+
+    /** Two distinct uniform picks; lower S wins (within {@link #P2C_TIE_BAND} it is a tie), tie → lower L, tie → random. */
     private Backend p2c(List<Backend> list, ScoringSettings s, long now) {
         Random rnd = random.get();
         int n = list.size();
@@ -103,7 +111,8 @@ public final class DynamicWeightedScoring implements LoadBalancingStrategy {
         Backend y = list.get(j);
         ScoreCalculator.Score sx = calculator.score(x, s, now);
         ScoreCalculator.Score sy = calculator.score(y, s, now);
-        int cmp = Double.compare(sx.score(), sy.score());
+        double diff = sx.score() - sy.score();
+        int cmp = Math.abs(diff) < P2C_TIE_BAND ? 0 : (diff < 0 ? -1 : 1);
         if (cmp == 0) {
             cmp = Integer.compare(sx.load(), sy.load());
         }

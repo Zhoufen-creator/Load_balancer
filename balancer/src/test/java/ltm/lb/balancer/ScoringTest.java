@@ -297,6 +297,36 @@ class ScoringTest {
     }
 
     @Test
+    void p2cTreatsNearlyEqualScoresAsATie() {
+        // healthy idle servers: S differs only by latency noise (0.005) -> no server is starved
+        ScoringSettings cpuOnly = defaults.withWeights(1, 0, 0, 0);
+        Backend a = backend("A");
+        metrics(a, 0.010, 0.1, null);
+        Backend b = backend("B");
+        metrics(b, 0.015, 0.1, null);
+        Backend c = backend("C");
+        metrics(c, 0.020, 0.1, null);
+        Map<String, Integer> counts = pick(dws(cpuOnly, 11), List.of(a, b, c), 9_000);
+        for (String id : List.of("A", "B", "C")) {
+            assertTrue(counts.get(id) > 2_600 && counts.get(id) < 3_400, counts.toString()); // ~1/3 each
+        }
+
+        // inside the band the lower load still wins
+        c.activeRequests().set(1);
+        for (int i = 0; i < 200; i++) {
+            assertSame(a, dws(cpuOnly, i).select(List.of(a, c), CTX).orElseThrow());
+        }
+
+        // just outside the band the lower score wins every time
+        Backend d = backend("D");
+        metrics(d, 0.010 + DynamicWeightedScoring.P2C_TIE_BAND + 0.001, 0.1, null);
+        DynamicWeightedScoring dd = dws(cpuOnly, 5);
+        for (int i = 0; i < 500; i++) {
+            assertSame(a, dd.select(List.of(d, a), CTX).orElseThrow());
+        }
+    }
+
+    @Test
     void threeCandidatesP2CFavoursLowestScore() {
         ScoringSettings cpuOnly = defaults.withWeights(1, 0, 0, 0);
         Backend low = backend("low");
