@@ -29,6 +29,7 @@
       else if (m.type === 'snapshot') onSnapshot(m);
       else if (m.type === 'event') onEvent(m);
       else if (m.type === 'ack') onAck(m);
+      else if (m.type === 'experiments') onExperiments(m);
     };
   }
 
@@ -58,20 +59,34 @@
 
   var ALG_LABELS = { LEAST_ACTIVE_REQUESTS: 'Least Active Requests', DYNAMIC_WEIGHTED_SCORING: 'Dynamic Weighted Scoring' };
 
+  var defaultAlg = null;
+
+  function updateDefaultBtn(current) {
+    $('alg-default').style.display = defaultAlg && current && current !== defaultAlg ? '' : 'none';
+  }
+
   function onHello(m) {
+    defaultAlg = typeof m.defaultAlgorithm === 'string' ? m.defaultAlgorithm : null;
     algSel.innerHTML = '';
-    m.algorithms.forEach(function (a) {
-      var o = document.createElement('option'); o.value = a; o.textContent = ALG_LABELS[a] || a; algSel.appendChild(o);
+    (m.algorithms || []).forEach(function (a) {
+      var o = document.createElement('option'); o.value = a;
+      o.textContent = (ALG_LABELS[a] || a) + (a === defaultAlg ? ' (default)' : '');
+      algSel.appendChild(o);
     });
+    updateDefaultBtn(algSel.value);
     $('events').innerHTML = '';
   }
 
   algSel.onchange = function () { send('set_algorithm', { algorithm: algSel.value }, 'algorithm → ' + algSel.value); };
+  $('alg-default').onclick = function () {
+    if (defaultAlg) send('set_algorithm', { algorithm: defaultAlg }, 'algorithm → ' + defaultAlg + ' (default)');
+  };
 
   function fmtNum(n) { return n >= 10000 ? (n / 1000).toFixed(1) + 'k' : String(n); }
 
   function onSnapshot(s) {
     if (document.activeElement !== algSel) algSel.value = s.algorithm;
+    updateDefaultBtn(s.algorithm);
     $('uptime').textContent = 'up ' + s.uptimeSec + ' s';
     var t = s.totals;
     $('t-rps').textContent = t.rps.toFixed(1);
@@ -236,6 +251,142 @@
     send('add_backend', { id: id, host: host, port: port, weight: weight }, 'add ' + id, {
       onOk: function () { showAddMsg('Added ' + id); $('add-id').value = ''; $('add-port').value = ''; },
       onErr: function (t) { showAddMsg(t, true); }
+    });
+  };
+
+  // ---- Experiments panel ----
+  var expGroups = [];      // grouped rows: scenario → label → algorithm
+  var expScenario = '';    // currently selected scenario for the chart
+  var BAR_COLORS = ['#1565c0', '#2e7d32', '#e65100', '#6a1b9a', '#00838f', '#ad1457'];
+
+  function fx(v, d, unit) { return typeof v === 'number' && isFinite(v) ? v.toFixed(d) + (unit || '') : '–'; }
+  function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+  function meanOf(list, key) {
+    var sum = 0, n = 0;
+    for (var i = 0; i < list.length; i++) { var v = num(list[i][key]); if (v !== null) { sum += v; n++; } }
+    return n ? sum / n : null;
+  }
+
+  function groupResults(results) {
+    var map = {}, order = [];
+    results.forEach(function (r) {
+      if (!r) return;
+      var key = [r.scenario, r.label, r.algorithm].join('\u0000');
+      if (!map[key]) { map[key] = { scenario: String(r.scenario), label: String(r.label), algorithm: String(r.algorithm), runs: [] }; order.push(key); }
+      map[key].runs.push(r);
+    });
+    var groups = order.map(function (k) { return map[k]; });
+    groups.sort(function (a, b) {
+      return a.scenario < b.scenario ? -1 : a.scenario > b.scenario ? 1 :
+        a.label < b.label ? -1 : a.label > b.label ? 1 : a.algorithm < b.algorithm ? -1 : a.algorithm > b.algorithm ? 1 : 0;
+    });
+    groups.forEach(function (g) {
+      var reqs = 0, errs = 0, sh = {}, shN = {};
+      g.runs.forEach(function (r) {
+        reqs += num(r.requests) || 0; errs += num(r.errors) || 0;
+        if (r.share && typeof r.share === 'object') Object.keys(r.share).forEach(function (id) {
+          var v = num(r.share[id]); if (v === null) return;
+          sh[id] = (sh[id] || 0) + v; shN[id] = (shN[id] || 0) + 1;
+        });
+      });
+      g.p95 = meanOf(g.runs, 'p95'); g.p50 = meanOf(g.runs, 'p50'); g.throughput = meanOf(g.runs, 'throughput');
+      g.errorRate = reqs > 0 ? errs / reqs : null;
+      g.share = Object.keys(sh).sort().map(function (id) { return id + ' ' + (sh[id] / shN[id] * 100).toFixed(1) + '%'; }).join(', ');
+    });
+    return groups;
+  }
+
+  function onExperiments(m) {
+    var results = Array.isArray(m.results) ? m.results : [];
+    expGroups = groupResults(results);
+    renderExpTable();
+    renderExpScenarios();
+    drawExpChart();
+  }
+
+  function renderExpTable() {
+    var body = $('exp-body');
+    body.innerHTML = '';
+    if (expGroups.length === 0) {
+      var tr0 = el('tr'); var td0 = el('td', 'muted', 'No experiment results yet.'); td0.colSpan = 9;
+      tr0.appendChild(td0); body.appendChild(tr0);
+      return;
+    }
+    expGroups.forEach(function (g) {
+      var tr = el('tr');
+      [g.scenario, g.label, ALG_LABELS[g.algorithm] || g.algorithm, String(g.runs.length), fx(g.p95, 1, ' ms'), fx(g.p50, 1, ' ms'),
+       fx(g.throughput, 1, ' req/s'), g.errorRate === null ? '–' : (g.errorRate * 100).toFixed(2) + '%', g.share || '–'
+      ].forEach(function (t, i) { tr.appendChild(el('td', i >= 3 && i <= 7 ? 'n' : '', t)); });
+      body.appendChild(tr);
+    });
+  }
+
+  function renderExpScenarios() {
+    var sel = $('exp-scenario');
+    var names = [];
+    expGroups.forEach(function (g) { if (names.indexOf(g.scenario) < 0) names.push(g.scenario); });
+    sel.innerHTML = '';
+    names.forEach(function (n) { var o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); });
+    if (names.length === 0) { expScenario = ''; return; }
+    if (names.indexOf(expScenario) < 0) expScenario = names[0];
+    sel.value = expScenario;
+  }
+
+  // One bar per algorithm: mean p95 over all runs of the selected scenario.
+  function drawExpChart() {
+    var canvas = $('exp-chart');
+    var w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    var dpr = window.devicePixelRatio || 1;
+    var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    var g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    var byAlg = {}, algs = [];
+    expGroups.forEach(function (grp) {
+      if (grp.scenario !== expScenario) return;
+      if (!byAlg[grp.algorithm]) { byAlg[grp.algorithm] = []; algs.push(grp.algorithm); }
+      byAlg[grp.algorithm] = byAlg[grp.algorithm].concat(grp.runs);
+    });
+    g.font = '11px system-ui, sans-serif'; g.textBaseline = 'alphabetic';
+    if (algs.length === 0) {
+      g.fillStyle = '#98a2b3'; g.textAlign = 'center'; g.fillText('No data', w / 2, h / 2); return;
+    }
+    var vals = algs.map(function (a) { return meanOf(byAlg[a], 'p95'); });
+    var max = 0;
+    vals.forEach(function (v) { if (v !== null && v > max) max = v; });
+    var padL = 8, padR = 8, padT = 20, padB = 34, slot = (w - padL - padR) / algs.length;
+    var barW = Math.min(80, slot * 0.6), baseY = h - padB;
+    g.strokeStyle = '#d0d5dd'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(padL, baseY + 0.5); g.lineTo(w - padR, baseY + 0.5); g.stroke();
+    g.textAlign = 'center';
+    algs.forEach(function (a, i) {
+      var cx = padL + slot * i + slot / 2, v = vals[i];
+      var bh = v !== null && max > 0 ? (v / max) * (baseY - padT) : 0;
+      g.fillStyle = BAR_COLORS[i % BAR_COLORS.length];
+      g.fillRect(cx - barW / 2, baseY - bh, barW, bh);
+      g.fillStyle = '#1d2330';
+      g.fillText(fx(v, 1, ' ms'), cx, baseY - bh - 5);
+      g.fillStyle = '#667085';
+      g.fillText(ALG_LABELS[a] || a, cx, baseY + 14, Math.max(40, slot - 6));
+    });
+    g.fillStyle = '#667085'; g.textAlign = 'left';
+    g.fillText('mean p95 (ms)', padL, 12);
+  }
+
+  $('exp-scenario').onchange = function () { expScenario = this.value; drawExpChart(); };
+  window.addEventListener('resize', drawExpChart);
+
+  // Clear with an in-page confirmation (no browser dialog).
+  function expClearReset() { $('exp-clear-ask').style.display = 'none'; $('exp-clear').style.display = ''; }
+  $('exp-clear').onclick = function () { $('exp-err').style.display = 'none'; $('exp-clear').style.display = 'none'; $('exp-clear-ask').style.display = ''; };
+  $('exp-clear-no').onclick = expClearReset;
+  $('exp-clear-yes').onclick = function () {
+    expClearReset();
+    send('clear_experiments', {}, 'clear experiments', {
+      onErr: function (t) { var e = $('exp-err'); e.textContent = t; e.style.display = ''; }
     });
   };
 

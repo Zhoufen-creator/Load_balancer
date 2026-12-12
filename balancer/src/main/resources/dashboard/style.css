@@ -81,6 +81,17 @@ button.secondary { background: #667085; }
 .events li.ERROR { border-left-color: #c62828; background: #fff5f5; }
 .events .ts { color: #667085; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; margin-right: 6px; }
 .events .kind { font-weight: 700; margin-right: 6px; }
+.controls { display: flex; gap: 10px; align-items: center; }
+.experiments { padding: 0 20px 20px; }
+.exp-head { display: flex; justify-content: space-between; align-items: center; }
+.exp { border-top-color: #1565c0; }
+.exp-wrap { overflow-x: auto; }
+.exp-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.exp-table th, .exp-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #e4e7ec; }
+.exp-table th { color: #475467; font-size: .75rem; text-transform: uppercase; }
+.exp-table .n { text-align: right; font-variant-numeric: tabular-nums; }
+.exp-sel { display: block; margin: 10px 0 4px; font-size: .9rem; }
+.exp-chart { display: block; width: 100%; height: 180px; background: #f6f7f9; border-radius: 4px; }
 .muted { color: #667085; }
 .small { font-size: .8rem; }
 .toast { position: fixed; right: 20px; bottom: 20px; background: #1d2330; color: #fff; padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .3s; pointer-events: none; }

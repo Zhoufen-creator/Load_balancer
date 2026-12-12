@@ -17,6 +17,7 @@
     <label>Algorithm
       <select id="algorithm"></select>
     </label>
+    <button id="alg-default" class="secondary" style="display:none" title="Switch back to the algorithm from the config file">Back to default</button>
   </div>
 </header>
 
@@ -72,6 +73,31 @@
     <ol id="events" class="events"></ol>
   </aside>
 </main>
+
+<section class="experiments">
+  <div class="exp-head">
+    <h2>Experiments</h2>
+    <span id="exp-clear-box">
+      <button id="exp-clear" class="secondary danger">Clear</button>
+      <span id="exp-clear-ask" class="rm-ask" style="display:none">
+        <span class="rm-q">Clear all experiment results?</span>
+        <button id="exp-clear-yes" class="danger">Confirm clear</button>
+        <button id="exp-clear-no" class="secondary">Cancel</button>
+      </span>
+    </span>
+  </div>
+  <div id="exp-err" class="err-line" style="display:none"></div>
+  <div class="card exp">
+    <div class="exp-wrap">
+      <table class="exp-table">
+        <thead><tr><th>Scenario</th><th>Label</th><th>Algorithm</th><th class="n">Runs</th><th class="n">Mean p95</th><th class="n">Mean p50</th><th class="n">Mean throughput</th><th class="n">Error rate</th><th>Share (mean)</th></tr></thead>
+        <tbody id="exp-body"><tr><td colspan="9" class="muted">No experiment results yet.</td></tr></tbody>
+      </table>
+    </div>
+    <label class="exp-sel">Scenario <select id="exp-scenario"></select></label>
+    <canvas id="exp-chart" class="exp-chart" title="Mean p95 per algorithm for the selected scenario"></canvas>
+  </div>
+</section>
 <div id="toast" class="toast"></div>
 <script src="/static/app.js"></script>
 </body>
