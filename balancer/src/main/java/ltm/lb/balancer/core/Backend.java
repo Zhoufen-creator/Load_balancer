@@ -31,6 +31,7 @@ public final class Backend {
     private final LongAdder failures = new LongAdder();
     private final LatencyEwma latency = new LatencyEwma(0.2);
     private final LatencyHistogram latencyHistogram;
+    private final Clock clock;
     private final Set<Closeable> tunnels = ConcurrentHashMap.newKeySet();
     private volatile Runnable passiveFailureListener = () -> { };
     /** V2 pulled metrics; per instance, so a re-added backend with the same id starts empty. */
@@ -40,12 +41,13 @@ public final class Backend {
         this(id, host, port, weight, Clock.SYSTEM);
     }
 
-    /** {@code clock} drives the latency percentile window (tests pass a FakeClock). */
+    /** {@code clock} drives the latency percentile window and the latency sample time (tests pass a FakeClock). */
     public Backend(String id, String host, int port, int weight, Clock clock) {
         this.id = id;
         this.host = host;
         this.port = port;
         this.weight = weight;
+        this.clock = clock;
         this.latencyHistogram = new LatencyHistogram(clock);
     }
 
@@ -128,9 +130,9 @@ public final class Backend {
         return latencyHistogram;
     }
 
-    /** Records one request latency into both the EWMA and the percentile histogram. */
+    /** Records one request latency into both the EWMA (stamped with this backend's clock) and the percentile histogram. */
     public void recordLatency(double ms) {
-        latency.record(ms);
+        latency.record(ms, clock.currentTimeMillis());
         latencyHistogram.record(ms);
     }
 
