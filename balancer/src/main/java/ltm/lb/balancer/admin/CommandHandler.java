@@ -3,18 +3,22 @@ package ltm.lb.balancer.admin;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
+import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
 import ltm.lb.balancer.core.EventSink;
 import ltm.lb.balancer.limit.RateLimiter;
 import ltm.lb.balancer.strategy.LoadBalancingStrategy;
+import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.balancer.strategy.Strategies;
+import ltm.lb.common.util.Clock;
 
 /** Validates and applies dashboard commands (API.md §3.4); returns the ack message. */
 public final class CommandHandler {
@@ -24,11 +28,27 @@ public final class CommandHandler {
     private final BackendPool pool;
     private final RateLimiter rateLimiter;
     private final EventSink events;
+    /** Live DWS settings shared with every DWS instance this handler creates (and the snapshot). */
+    private final AtomicReference<ScoringSettings> scoring;
+    private final Clock clock;
 
+    /** Own default scoring settings and the system clock (tests that do not need DWS wiring). */
     public CommandHandler(BackendPool pool, RateLimiter rateLimiter, EventSink events) {
+        this(pool, rateLimiter, events, new AtomicReference<>(ScoringSettings.defaults()), Clock.SYSTEM);
+    }
+
+    public CommandHandler(BackendPool pool, RateLimiter rateLimiter, EventSink events,
+            AtomicReference<ScoringSettings> scoring, Clock clock) {
         this.pool = pool;
         this.rateLimiter = rateLimiter;
         this.events = events;
+        this.scoring = scoring;
+        this.clock = clock;
+    }
+
+    /** The live scoring settings reference. */
+    public AtomicReference<ScoringSettings> scoring() {
+        return scoring;
     }
 
     private static final class CommandError extends Exception {
@@ -66,6 +86,8 @@ public final class CommandHandler {
                 case "undrain" -> setDraining(params, false);
                 case "add_backend" -> addBackend(params);
                 case "remove_backend" -> removeBackend(params);
+                case "set_scoring_weights" -> setScoringWeights(params);
+                case "set_scoring_selection" -> setScoringSelection(params);
                 default -> throw new CommandError("UNKNOWN_ACTION", "unknown action '" + action + "'");
             };
             Map<String, Object> ack = new LinkedHashMap<>();
@@ -100,7 +122,7 @@ public final class CommandHandler {
             throw new CommandError("INVALID_VALUE", "unknown algorithm '" + alg + "'; expected one of " + Strategies.NAMES);
         }
         alg = Strategies.canonicalName(alg);
-        LoadBalancingStrategy prev = pool.setStrategy(Strategies.byName(alg));
+        LoadBalancingStrategy prev = pool.setStrategy(Strategies.byName(alg, scoring, clock));
         LOG.info("algorithm changed " + prev.name() + " -> " + alg);
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("from", prev.name());
@@ -109,6 +131,83 @@ public final class CommandHandler {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("algorithm", alg);
         return r;
+    }
+
+    private static final String[] WEIGHT_KEYS = {"cpu", "mem", "load", "latency"};
+
+    /** set_scoring_weights (API.md §3.4): all four keys required, each >= 0, not all 0; normalized to sum 1. */
+    private Map<String, Object> setScoringWeights(JsonObject p) throws CommandError {
+        double[] w = new double[WEIGHT_KEYS.length];
+        for (int i = 0; i < WEIGHT_KEYS.length; i++) {
+            JsonElement e = p.get(WEIGHT_KEYS[i]);
+            if (e == null || e.isJsonNull()) {
+                throw new CommandError("BAD_REQUEST", "params.cpu, mem, load and latency are all required (missing " + WEIGHT_KEYS[i] + ")");
+            }
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+                throw new CommandError("INVALID_VALUE", WEIGHT_KEYS[i] + " must be a number >= 0");
+            }
+            try {
+                w[i] = e.getAsDouble();
+            } catch (NumberFormatException ex) {
+                throw new CommandError("INVALID_VALUE", WEIGHT_KEYS[i] + " must be a number >= 0");
+            }
+        }
+        if (!LbConfig.Weights.isValid(w[0], w[1], w[2], w[3])) {
+            throw new CommandError("INVALID_VALUE", "weights must each be >= 0 and not all 0");
+        }
+        ScoringSettings ns;
+        try {
+            ns = scoring.updateAndGet(s -> s.withWeights(w[0], w[1], w[2], w[3]));
+        } catch (IllegalArgumentException ex) {
+            throw new CommandError("INVALID_VALUE", ex.getMessage());
+        }
+        Map<String, Object> weights = weightsOf(ns);
+        LOG.info("scoring weights changed: " + weights);
+        emitScoringChanged(ns, "Scoring weights set to cpu " + weights.get("cpu") + ", mem " + weights.get("mem")
+                + ", load " + weights.get("load") + ", latency " + weights.get("latency"));
+        return weights;
+    }
+
+    /** set_scoring_selection (API.md §3.4): P2C or BEST. */
+    private Map<String, Object> setScoringSelection(JsonObject p) throws CommandError {
+        JsonElement e = p.get("selection");
+        if (e == null || e.isJsonNull()) {
+            throw new CommandError("BAD_REQUEST", "params.selection is required");
+        }
+        String raw = str(e);
+        ScoringSettings.Selection sel;
+        try {
+            sel = ScoringSettings.Selection.parse(raw);
+        } catch (IllegalArgumentException ex) {
+            throw new CommandError("INVALID_VALUE", "selection must be P2C or BEST (got " + (raw == null ? e : raw) + ")");
+        }
+        ScoringSettings ns = scoring.updateAndGet(s -> s.withSelection(sel));
+        LOG.info("scoring selection changed: " + sel);
+        emitScoringChanged(ns, "Scoring selection set to " + sel);
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("selection", sel.name());
+        return r;
+    }
+
+    private void emitScoringChanged(ScoringSettings s, String message) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("weights", weightsOf(s));
+        d.put("selection", s.selection().name());
+        events.emit("INFO", "SCORING_CHANGED", null, message, d);
+    }
+
+    /** Normalized weights rounded to 3 decimals, as shown in acks, events and snapshots. */
+    public static Map<String, Object> weightsOf(ScoringSettings s) {
+        Map<String, Object> w = new LinkedHashMap<>();
+        w.put("cpu", round3(s.wCpu()));
+        w.put("mem", round3(s.wMem()));
+        w.put("load", round3(s.wLoad()));
+        w.put("latency", round3(s.wLatency()));
+        return w;
+    }
+
+    static double round3(double v) {
+        return Math.round(v * 1000) / 1000.0;
     }
 
     private Backend backend(JsonObject p) throws CommandError {

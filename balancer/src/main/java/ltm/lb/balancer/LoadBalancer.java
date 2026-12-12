@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -36,6 +37,7 @@ import ltm.lb.balancer.proxy.BackendConnectionPool;
 import ltm.lb.balancer.proxy.HeaderRewriter;
 import ltm.lb.balancer.proxy.ProxyContext;
 import ltm.lb.balancer.proxy.ProxyServer;
+import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.balancer.strategy.Strategies;
 import ltm.lb.common.util.Clock;
 import ltm.lb.common.util.Ids;
@@ -66,6 +68,8 @@ public final class LoadBalancer {
     private final Set<String> knownBackendIds = ConcurrentHashMap.newKeySet();
     /** Backend {@code /metrics} poller (FR-42); {@code null} when {@code metrics.enabled} is off. */
     private final MetricsCollector collector;
+    /** Live DWS settings (from {@code cfg.scoring}), shared by DWS instances, commands and snapshots. */
+    private final AtomicReference<ScoringSettings> scoring;
     private ScheduledExecutorService scheduler;
     private volatile boolean stopped;
 
@@ -80,7 +84,8 @@ public final class LoadBalancer {
         for (LbConfig.BackendDef d : cfg.backends) {
             backends.add(new Backend(d.id, d.host, d.port, d.weight));
         }
-        this.pool = new BackendPool("default", backends, Strategies.create(cfg.algorithm));
+        this.scoring = new AtomicReference<>(cfg.scoring != null ? ScoringSettings.from(cfg.scoring) : ScoringSettings.defaults());
+        this.pool = new BackendPool("default", backends, Strategies.create(cfg.algorithm, scoring, clock));
         this.metrics = new Metrics(clock);
         this.rateLimiter = new RateLimiter(new RateLimiter.Settings(cfg.rateLimit.enabled, cfg.rateLimit.capacity,
                 cfg.rateLimit.refillPerSecond, cfg.rateLimit.exemptLoopback), clock);
@@ -109,8 +114,8 @@ public final class LoadBalancer {
         this.proxyCtx = new ProxyContext(cfg, new Router(pool), rateLimiter, connLimiter, metrics, new AccessLog(cfg.logging.accessLog),
                 new HeaderRewriter(new Ids()), hub, backendConnections);
         this.proxy = new ProxyServer(proxyCtx);
-        this.snapshots = new SnapshotBuilder(pool, metrics, rateLimiter, clock);
-        this.commands = new CommandHandler(pool, rateLimiter, hub);
+        this.snapshots = new SnapshotBuilder(pool, metrics, rateLimiter, clock, scoring);
+        this.commands = new CommandHandler(pool, rateLimiter, hub, scoring, clock);
         hub.wire(snapshots, commands);
         this.admin = new AdminServer(hub, snapshots, new RegistrationHandler(commands), cfg.admin.token);
     }
@@ -280,6 +285,11 @@ public final class LoadBalancer {
 
     public SnapshotBuilder snapshots() {
         return snapshots;
+    }
+
+    /** Live DWS settings reference. */
+    public AtomicReference<ScoringSettings> scoring() {
+        return scoring;
     }
 
     public LbConfig config() {

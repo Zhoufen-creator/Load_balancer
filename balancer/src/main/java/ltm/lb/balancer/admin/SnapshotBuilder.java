@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
@@ -11,6 +12,8 @@ import ltm.lb.balancer.limit.RateLimiter;
 import ltm.lb.balancer.monitor.BackendMetrics;
 import ltm.lb.balancer.metrics.LatencyHistogram;
 import ltm.lb.balancer.metrics.Metrics;
+import ltm.lb.balancer.strategy.ScoreCalculator;
+import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.common.util.Clock;
 
 /** Builds the snapshot message (API.md §3.3). */
@@ -19,12 +22,49 @@ public final class SnapshotBuilder {
     private final Metrics metrics;
     private final RateLimiter rateLimiter;
     private final Clock clock;
+    private final AtomicReference<ScoringSettings> scoring;
+    private final ScoreCalculator calculator = new ScoreCalculator();
 
+    /** Uses default scoring settings (tests that do not need DWS wiring). */
     public SnapshotBuilder(BackendPool pool, Metrics metrics, RateLimiter rateLimiter, Clock clock) {
+        this(pool, metrics, rateLimiter, clock, new AtomicReference<>(ScoringSettings.defaults()));
+    }
+
+    /** @param scoring live DWS settings shared with the strategy and the command handler */
+    public SnapshotBuilder(BackendPool pool, Metrics metrics, RateLimiter rateLimiter, Clock clock,
+            AtomicReference<ScoringSettings> scoring) {
         this.pool = pool;
         this.metrics = metrics;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
+        this.scoring = scoring;
+    }
+
+    /** {@code scoring} block (API.md §3.3): current DWS configuration, weights normalized. */
+    private static Map<String, Object> scoringOf(ScoringSettings s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("weights", CommandHandler.weightsOf(s));
+        m.put("selection", s.selection().name());
+        m.put("latencyRefMs", s.latencyRefMs());
+        m.put("defaultCapacity", s.defaultCapacity());
+        m.put("memGuard", s.memGuard());
+        return m;
+    }
+
+    /** {@code backends[].score} (API.md §3.3): computed for every algorithm (display); NaN components are null. */
+    private static Map<String, Object> scoreOf(ScoreCalculator.Score sc) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("C", round3OrNull(sc.c()));
+        m.put("M", round3OrNull(sc.m()));
+        m.put("A", round3OrNull(sc.a()));
+        m.put("R", round3OrNull(sc.r()));
+        m.put("S", round3OrNull(sc.score()));
+        m.put("stale", sc.stale());
+        return m;
+    }
+
+    private static Double round3OrNull(double v) {
+        return Double.isNaN(v) || Double.isInfinite(v) ? null : Double.valueOf(Math.round(v * 1000) / 1000.0);
     }
 
     /** {@code backends[].metrics} (API.md §3.3): smoothed cpu/mem to 3 decimals, ageMs since the last successful poll. */
@@ -65,6 +105,9 @@ public final class SnapshotBuilder {
         rl.put("refillPerSecond", s.refillPerSecond());
         rl.put("exemptLoopback", s.exemptLoopback());
         m.put("rateLimit", rl);
+        ScoringSettings ss = scoring.get();
+        m.put("scoring", scoringOf(ss));
+        long now = clock.currentTimeMillis();
 
         Map<String, Object> t = new LinkedHashMap<>();
         t.put("requests", metrics.requests.sum());
@@ -126,6 +169,7 @@ public final class SnapshotBuilder {
                 bm.put("lastProbe", pm);
             }
             bm.put("metrics", metricsOf(b.metrics()));
+            bm.put("score", scoreOf(calculator.score(b, ss, now)));
             bl.add(bm);
         }
         m.put("backends", bl);

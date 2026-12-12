@@ -164,6 +164,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         f.put("stickyCookie", stickyCookie);
         f.put("latencyPercentiles", true);
         f.put("metrics", metricsEnabled);
+        f.put("scoring", true);
         hello.put("features", f);
         return hello;
     }
