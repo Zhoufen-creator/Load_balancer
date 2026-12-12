@@ -30,7 +30,9 @@ import ltm.lb.balancer.core.EventSink;
 import ltm.lb.balancer.health.HealthChecker;
 import ltm.lb.balancer.health.HealthProbe;
 import ltm.lb.balancer.limit.RateLimiter;
+import ltm.lb.balancer.strategy.DynamicWeightedScoring;
 import ltm.lb.balancer.strategy.RoundRobin;
+import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.common.util.FakeClock;
 import ltm.lb.common.util.Json;
 
@@ -242,6 +244,80 @@ class ConfigAndCommandsTest {
         assertEquals("BAD_REQUEST", errCode(cmd("{\"type\":\"command\",\"id\":\"x\",\"action\":\"undrain\"}")));
         assertTrue(events.isEmpty());
         assertEquals("ROUND_ROBIN", pool.strategy().name());
+    }
+
+    static String scoringCmd(String action, String params) {
+        return "{\"type\":\"command\",\"id\":\"s\",\"action\":\"" + action + "\",\"params\":" + params + "}";
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void setScoringWeightsNormalizesAndEmits() {
+        Map<String, Object> a = cmd(scoringCmd("set_scoring_weights", "{\"cpu\":2,\"mem\":1,\"load\":2,\"latency\":1}"));
+        assertEquals(true, a.get("ok"), a.toString());
+        Map<String, Object> r = (Map<String, Object>) a.get("result");
+        assertEquals(0.333, (double) r.get("cpu"), 1e-9);
+        assertEquals(0.167, (double) r.get("mem"), 1e-9);
+        assertEquals(0.333, (double) r.get("load"), 1e-9);
+        assertEquals(0.167, (double) r.get("latency"), 1e-9);
+        ScoringSettings s = h.scoring().get();
+        assertEquals(1.0 / 3, s.wCpu(), 1e-9);
+        assertEquals(1.0 / 6, s.wLatency(), 1e-9);
+        assertEquals(1, events.size());
+        assertEquals("SCORING_CHANGED", events.get(0).kind());
+        assertEquals(r, events.get(0).data().get("weights"));
+        assertEquals("P2C", events.get(0).data().get("selection"));
+    }
+
+    @Test
+    void setScoringWeightsRejectsBadInput() {
+        ScoringSettings before = h.scoring().get();
+        assertEquals("BAD_REQUEST", errCode(cmd(scoringCmd("set_scoring_weights", "{\"cpu\":1,\"mem\":1,\"load\":1}"))));
+        assertEquals("BAD_REQUEST", errCode(cmd(scoringCmd("set_scoring_weights", "{}"))));
+        assertEquals("INVALID_VALUE", errCode(cmd(scoringCmd("set_scoring_weights", "{\"cpu\":-1,\"mem\":1,\"load\":1,\"latency\":1}"))));
+        assertEquals("INVALID_VALUE", errCode(cmd(scoringCmd("set_scoring_weights", "{\"cpu\":0,\"mem\":0,\"load\":0,\"latency\":0}"))));
+        assertEquals("INVALID_VALUE", errCode(cmd(scoringCmd("set_scoring_weights", "{\"cpu\":\"x\",\"mem\":1,\"load\":1,\"latency\":1}"))));
+        assertTrue(events.isEmpty());
+        assertEquals(before, h.scoring().get());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void setScoringSelection() {
+        Map<String, Object> a = cmd(scoringCmd("set_scoring_selection", "{\"selection\":\"BEST\"}"));
+        assertEquals(true, a.get("ok"), a.toString());
+        assertEquals("BEST", ((Map<String, Object>) a.get("result")).get("selection"));
+        assertEquals(ScoringSettings.Selection.BEST, h.scoring().get().selection());
+        assertEquals("SCORING_CHANGED", events.get(0).kind());
+        assertEquals("BEST", events.get(0).data().get("selection"));
+        Map<String, Object> w = (Map<String, Object>) events.get(0).data().get("weights");
+        assertEquals(0.35, (double) w.get("cpu"), 1e-9);
+
+        assertEquals("INVALID_VALUE", errCode(cmd(scoringCmd("set_scoring_selection", "{\"selection\":\"RANDOM\"}"))));
+        assertEquals("INVALID_VALUE", errCode(cmd(scoringCmd("set_scoring_selection", "{\"selection\":3}"))));
+        assertEquals("BAD_REQUEST", errCode(cmd(scoringCmd("set_scoring_selection", "{}"))));
+        assertEquals(1, events.size());
+        assertEquals(ScoringSettings.Selection.BEST, h.scoring().get().selection());
+    }
+
+    @Test
+    void scoringCommandsApplyToRunningDws() {
+        Map<String, Object> a = cmd(scoringCmd("set_algorithm", "{\"algorithm\":\"DYNAMIC_WEIGHTED_SCORING\"}"));
+        assertEquals(true, a.get("ok"), a.toString());
+        DynamicWeightedScoring dws = (DynamicWeightedScoring) pool.strategy();
+        assertTrue(dws.settings() == h.scoring(), "DWS shares the handler's settings reference");
+        cmd(scoringCmd("set_scoring_selection", "{\"selection\":\"BEST\"}"));
+        assertEquals(ScoringSettings.Selection.BEST, dws.settings().get().selection());
+        cmd(scoringCmd("set_scoring_weights", "{\"cpu\":0,\"mem\":0,\"load\":1,\"latency\":0}"));
+        assertEquals(1.0, dws.settings().get().wLoad(), 1e-9);
+    }
+
+    @Test
+    void configAcceptsDynamicWeightedScoring() {
+        LbConfig c = new LbConfig();
+        c.algorithm = "DYNAMIC_WEIGHTED_SCORING";
+        c.backends.add(new LbConfig.BackendDef("A", "127.0.0.1", 9001, 1));
+        assertEquals(List.of(), ConfigValidator.validate(c));
     }
 
     @SuppressWarnings("unchecked")

@@ -405,4 +405,116 @@ class V2IT {
         ack = command(admin, c, "set_algorithm", "{\"algorithm\":\"NOPE\"}");
         assertFalse(ack.get("ok").getAsBoolean(), ack.toString());
     }
+
+    static List<String> algorithmsOf(JsonObject hello) {
+        List<String> l = new ArrayList<>();
+        for (JsonElement e : hello.getAsJsonArray("algorithms")) {
+            l.add(e.getAsString());
+        }
+        return l;
+    }
+
+    int get(String path) throws Exception {
+        return http.send(java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + lb.port() + path)).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode();
+    }
+
+    /** Every backend has score {C, M, A, R, S, stale} with S in [0, 1]. */
+    static void assertScores(JsonObject snap) {
+        assertTrue(snap.getAsJsonArray("backends").size() > 0);
+        for (JsonElement e : snap.getAsJsonArray("backends")) {
+            JsonObject b = e.getAsJsonObject();
+            JsonObject sc = b.getAsJsonObject("score");
+            assertTrue(sc != null, "score missing: " + b);
+            for (String k : List.of("C", "M", "A", "R", "S", "stale")) {
+                assertTrue(sc.has(k), "score." + k + " missing: " + sc);
+            }
+            assertTrue(sc.get("stale").isJsonArray(), sc.toString());
+            double s = sc.get("S").getAsDouble();
+            assertTrue(s >= 0 && s <= 1, "S out of [0,1]: " + sc);
+        }
+    }
+
+    /** IT-23: set_scoring_weights / set_scoring_selection ack, emit SCORING_CHANGED, and the next snapshot reflects them. */
+    @Test
+    void it23_scoringCommandsAckEventAndSnapshot() throws Exception {
+        startLb(baseConfig());
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        JsonObject hello = c.next("hello", 2000);
+        assertTrue(hello.getAsJsonObject("features").get("scoring").getAsBoolean());
+        assertTrue(algorithmsOf(hello).contains("DYNAMIC_WEIGHTED_SCORING"), hello.toString());
+
+        JsonObject ack = command(admin, c, "set_scoring_weights", "{\"cpu\":2,\"mem\":1,\"load\":2,\"latency\":1}");
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        JsonObject r = ack.getAsJsonObject("result");
+        assertEquals(0.333, r.get("cpu").getAsDouble(), 1e-9);
+        assertEquals(0.167, r.get("mem").getAsDouble(), 1e-9);
+        assertEquals(0.333, r.get("load").getAsDouble(), 1e-9);
+        assertEquals(0.167, r.get("latency").getAsDouble(), 1e-9);
+        JsonObject ev = c.nextEvent("SCORING_CHANGED", 2000);
+        assertEquals("INFO", ev.get("level").getAsString());
+        assertEquals(r, ev.getAsJsonObject("data").getAsJsonObject("weights"));
+        assertEquals("P2C", ev.getAsJsonObject("data").get("selection").getAsString());
+
+        ack = command(admin, c, "set_scoring_selection", "{\"selection\":\"BEST\"}");
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        ev = c.nextEvent("SCORING_CHANGED", 2000);
+        assertEquals("BEST", ev.getAsJsonObject("data").get("selection").getAsString());
+        assertEquals(r, ev.getAsJsonObject("data").getAsJsonObject("weights"));
+
+        ack = command(admin, c, "set_scoring_weights", "{\"cpu\":1,\"mem\":1}");
+        assertEquals("BAD_REQUEST", ack.getAsJsonObject("error").get("code").getAsString());
+        ack = command(admin, c, "set_scoring_selection", "{\"selection\":\"NOPE\"}");
+        assertEquals("INVALID_VALUE", ack.getAsJsonObject("error").get("code").getAsString());
+
+        // next snapshot pushed after the commands
+        c.messages.clear();
+        c.skipped.clear();
+        JsonObject snap = c.next("snapshot", 3000);
+        JsonObject sc = snap.getAsJsonObject("scoring");
+        assertEquals(r, sc.getAsJsonObject("weights"));
+        assertEquals("BEST", sc.get("selection").getAsString());
+        assertEquals(200.0, sc.get("latencyRefMs").getAsDouble(), 1e-9);
+        assertEquals(8.0, sc.get("defaultCapacity").getAsDouble(), 1e-9);
+        assertEquals(0.9, sc.get("memGuard").getAsDouble(), 1e-9);
+        assertEquals("ROUND_ROBIN", snap.get("algorithm").getAsString());
+        assertScores(snap);
+    }
+
+    /** DWS from the config file: LB starts, requests succeed, scores are present. */
+    @Test
+    void dwsFromConfigServesRequests() throws Exception {
+        LbConfig cfg = baseConfig();
+        cfg.algorithm = "DYNAMIC_WEIGHTED_SCORING";
+        startLb(cfg);
+        assertEquals("DYNAMIC_WEIGHTED_SCORING", lb.pool().strategy().name());
+        assertTrue(((ltm.lb.balancer.strategy.DynamicWeightedScoring) lb.pool().strategy()).settings() == lb.scoring());
+        for (int i = 0; i < 10; i++) {
+            assertEquals(200, get("/"));
+        }
+        JsonObject snap = adminSnapshot();
+        assertEquals("DYNAMIC_WEIGHTED_SCORING", snap.get("algorithm").getAsString());
+        assertScores(snap);
+    }
+
+    /** set_algorithm DYNAMIC_WEIGHTED_SCORING at runtime, then requests through the LB answer 200. */
+    @Test
+    void setAlgorithmDwsThenRequestsSucceed() throws Exception {
+        startLb(baseConfig());
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        c.next("hello", 2000);
+        JsonObject ack = command(admin, c, "set_algorithm", "{\"algorithm\":\"DYNAMIC_WEIGHTED_SCORING\"}");
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        assertEquals("DYNAMIC_WEIGHTED_SCORING", lb.pool().strategy().name());
+        for (int i = 0; i < 10; i++) {
+            assertEquals(200, get("/"));
+        }
+        command(admin, c, "set_scoring_selection", "{\"selection\":\"BEST\"}");
+        assertEquals("BEST", lb.scoring().get().selection().name());
+        for (int i = 0; i < 5; i++) {
+            assertEquals(200, get("/"));
+        }
+    }
 }
