@@ -31,6 +31,7 @@ import ltm.lb.balancer.limit.ConnectionLimiter;
 import ltm.lb.balancer.limit.RateLimiter;
 import ltm.lb.balancer.metrics.AccessLog;
 import ltm.lb.balancer.metrics.Metrics;
+import ltm.lb.balancer.monitor.MetricsCollector;
 import ltm.lb.balancer.proxy.BackendConnectionPool;
 import ltm.lb.balancer.proxy.HeaderRewriter;
 import ltm.lb.balancer.proxy.ProxyContext;
@@ -63,6 +64,8 @@ public final class LoadBalancer {
     private final BackendConnectionPool backendConnections;
     /** Every backend id ever in the pool, so idle sockets of removed backends are found by the sweep. */
     private final Set<String> knownBackendIds = ConcurrentHashMap.newKeySet();
+    /** Backend {@code /metrics} poller (FR-42); {@code null} when {@code metrics.enabled} is off. */
+    private final MetricsCollector collector;
     private ScheduledExecutorService scheduler;
     private volatile boolean stopped;
 
@@ -81,7 +84,9 @@ public final class LoadBalancer {
         this.metrics = new Metrics(clock);
         this.rateLimiter = new RateLimiter(new RateLimiter.Settings(cfg.rateLimit.enabled, cfg.rateLimit.capacity,
                 cfg.rateLimit.refillPerSecond, cfg.rateLimit.exemptLoopback), clock);
-        this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled);
+        boolean metricsOn = cfg.metrics != null && cfg.metrics.enabled;
+        this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled, metricsOn);
+        this.collector = metricsOn ? new MetricsCollector(pool, cfg.metrics, clock) : null;
         this.health = new HealthChecker(pool, new HealthProbe(cfg.healthCheck.path, cfg.healthCheck.timeoutMs),
                 cfg.healthCheck.healthyThreshold, cfg.healthCheck.unhealthyThreshold, hub);
         this.backendConnections = cfg.backendPool != null && cfg.backendPool.enabled ? new BackendConnectionPool(clock) : null;
@@ -119,6 +124,9 @@ public final class LoadBalancer {
         });
         health.runRoundBlocking(cfg.healthCheck.timeoutMs + 200L);
         schedule(health::runRound, cfg.healthCheck.intervalMs, cfg.healthCheck.intervalMs);
+        if (collector != null) {
+            schedule(collector::pollRound, 0, cfg.metrics.intervalMs); // only dispatches virtual threads
+        }
         schedule(hub::broadcastSnapshot, cfg.admin.snapshotIntervalMs, cfg.admin.snapshotIntervalMs);
         schedule(() -> rateLimiter.evictIdle(120_000), 60_000, 60_000);
         schedule(this::rateLimitWindow, RATE_WINDOW_SEC * 1000, RATE_WINDOW_SEC * 1000);
@@ -202,6 +210,9 @@ public final class LoadBalancer {
             return;
         }
         stopped = true;
+        if (collector != null) {
+            collector.stop();
+        }
         LOG.info("shutting down: no longer accepting connections");
         proxy.stopAccepting();
         proxyCtx.shuttingDown(true);
@@ -227,6 +238,9 @@ public final class LoadBalancer {
         health.stop();
         if (scheduler != null) {
             scheduler.shutdownNow();
+        }
+        if (collector != null) {
+            collector.awaitIdle(cfg.metrics.timeoutMs + 100L); // a poll already started may still finish; no new ones begin
         }
         LOG.info("shutdown complete (closed " + tunnels + " tunnels, " + metrics.activeRequests.get() + " requests still active)");
     }

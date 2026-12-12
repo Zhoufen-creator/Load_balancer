@@ -8,6 +8,7 @@ import java.util.Map;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendPool;
 import ltm.lb.balancer.limit.RateLimiter;
+import ltm.lb.balancer.monitor.BackendMetrics;
 import ltm.lb.balancer.metrics.LatencyHistogram;
 import ltm.lb.balancer.metrics.Metrics;
 import ltm.lb.common.util.Clock;
@@ -24,6 +25,31 @@ public final class SnapshotBuilder {
         this.metrics = metrics;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
+    }
+
+    /** {@code backends[].metrics} (API.md §3.3): smoothed cpu/mem to 3 decimals, ageMs since the last successful poll. */
+    private Map<String, Object> metricsOf(BackendMetrics bmx) {
+        Map<String, Object> mm = new LinkedHashMap<>();
+        mm.put("supported", bmx.supported());
+        mm.put("cpu", ratio(bmx.cpuEwma()));
+        mm.put("mem", ratio(bmx.memEwma()));
+        mm.put("capacity", count(bmx.capacity()));
+        mm.put("inFlight", count(bmx.inFlight()));
+        long last = bmx.lastSuccessMillis();
+        mm.put("ageMs", last < 0 ? null : Long.valueOf(Math.max(0, clock.currentTimeMillis() - last)));
+        return mm;
+    }
+
+    private static Double ratio(BackendMetrics.Reading r) {
+        return r == null ? null : Double.valueOf(Math.round(r.value() * 1000) / 1000.0);
+    }
+
+    private static Number count(BackendMetrics.Reading r) {
+        if (r == null) {
+            return null;
+        }
+        double v = r.value();
+        return v == Math.rint(v) && Math.abs(v) < 1e15 ? (Number) Long.valueOf((long) v) : (Number) Double.valueOf(v);
     }
 
     public Map<String, Object> build() {
@@ -99,6 +125,7 @@ public final class SnapshotBuilder {
                 }
                 bm.put("lastProbe", pm);
             }
+            bm.put("metrics", metricsOf(b.metrics()));
             bl.add(bm);
         }
         m.put("backends", bl);

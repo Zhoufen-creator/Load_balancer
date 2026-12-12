@@ -30,6 +30,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
     private final Deque<String> recent = new ArrayDeque<>();
     private final Clock clock;
     private final boolean stickyCookie;
+    private final boolean metricsEnabled;
     private volatile SnapshotBuilder snapshots;
     private volatile CommandHandler commands;
 
@@ -38,8 +39,14 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
     }
 
     public DashboardHub(Clock clock, boolean stickyCookie) {
+        this(clock, stickyCookie, true);
+    }
+
+    /** @param metricsEnabled {@code metrics.enabled}, reported as {@code hello.features.metrics} */
+    public DashboardHub(Clock clock, boolean stickyCookie, boolean metricsEnabled) {
         this.clock = clock;
         this.stickyCookie = stickyCookie;
+        this.metricsEnabled = metricsEnabled;
     }
 
     public void wire(SnapshotBuilder snapshots, CommandHandler commands) {
@@ -156,6 +163,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         f.put("register", true);
         f.put("stickyCookie", stickyCookie);
         f.put("latencyPercentiles", true);
+        f.put("metrics", metricsEnabled);
         hello.put("features", f);
         return hello;
     }
