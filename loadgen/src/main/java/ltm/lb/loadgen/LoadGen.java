@@ -73,6 +73,9 @@ public final class LoadGen {
         if ("experiment".equals(argv[0])) {
             System.exit(ExperimentRunner.run(argv));
         }
+        if ("recommend".equals(argv[0])) {
+            System.exit(Recommender.run(argv));
+        }
         try {
             Args a = Args.parse(argv, 1);
             switch (argv[0]) {
@@ -102,7 +105,8 @@ public final class LoadGen {
                                      --algorithms ROUND_ROBIN,LEAST_ACTIVE_REQUESTS (--requests N | --duration-s T) --concurrency C
                                      [--repeats 3] [--warmup-requests 200] [--pause-s 5] [--scenario S2] [--label main]
                                      [--weights cpu,mem,load,latency] [--selection P2C|BEST] [--midrun SECONDS:URL]
-                                     [--after-run URL]... [--out reports/experiments] [--timeout-ms 10000]""");
+                                     [--after-run URL]... [--out reports/experiments] [--timeout-ms 10000]
+                  loadgen recommend --in reports/experiments/<run folder> [--label main]""");
     }
 
     private static HttpClient httpClient(int timeoutMs, ExecutorService exec) {
