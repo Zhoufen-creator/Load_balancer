@@ -1,7 +1,7 @@
 {
   "listen":   { "host": "0.0.0.0", "port": 8080 },
   "admin":    { "host": "127.0.0.1", "port": 8081, "token": null, "snapshotIntervalMs": 500 },
-  "algorithm": "ROUND_ROBIN",
+  "algorithm": "DYNAMIC_WEIGHTED_SCORING",
   "backends": [
     { "id": "A", "host": "127.0.0.1", "port": 9001, "weight": 1 },
     { "id": "B", "host": "127.0.0.1", "port": 9002, "weight": 1 },

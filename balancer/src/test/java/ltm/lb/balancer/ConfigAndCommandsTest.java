@@ -172,7 +172,7 @@ class ConfigAndCommandsTest {
     void shippedConfigsHaveMetricsAndScoring() throws Exception {
         for (String f : new String[] {"lb.json", "lb-demo.json"}) {
             LbConfig c = ConfigLoader.load(Path.of("..", "config", f));
-            assertEquals("ROUND_ROBIN", c.algorithm, f);
+            assertEquals("DYNAMIC_WEIGHTED_SCORING", c.algorithm, f);
             assertEquals("/metrics", c.metrics.path, f);
             assertEquals(1000, c.metrics.intervalMs, f);
             assertEquals("P2C", c.scoring.selection, f);
