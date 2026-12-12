@@ -815,6 +815,35 @@ class V2IT {
         assertEquals(60.0, results.get(1).getAsJsonObject().get("p95").getAsDouble(), 1e-9);
     }
 
+    /** IT-27: loadgen experiment (2 algorithms, 1 repeat, 200 requests) against the in-process LB. */
+    @Test
+    void it27_loadgenExperimentAgainstInProcessLb(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        startLb(baseConfig());
+        assertEquals("ROUND_ROBIN", lb.pool().strategy().name());
+        java.io.ByteArrayOutputStream outBuf = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream errBuf = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream out = new java.io.PrintStream(outBuf, true, java.nio.charset.StandardCharsets.UTF_8);
+        java.io.PrintStream err = new java.io.PrintStream(errBuf, true, java.nio.charset.StandardCharsets.UTF_8);
+        String[] args = {"experiment", "--url", "http://127.0.0.1:" + lb.port(), "--admin", "ws://127.0.0.1:" + lb.adminPort() + "/ws/admin",
+                "--algorithms", "ROUND_ROBIN,LEAST_ACTIVE_REQUESTS", "--repeats", "1", "--requests", "200", "--concurrency", "4",
+                "--warmup-requests", "10", "--pause-s", "0", "--out", tmp.toString()};
+        int code = ltm.lb.loadgen.ExperimentRunner.run(args, out, err);
+        String logs = "stdout=" + outBuf.toString(java.nio.charset.StandardCharsets.UTF_8) + " stderr=" + errBuf.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0, code, logs);
+
+        List<java.nio.file.Path> csvs;
+        try (var s = java.nio.file.Files.list(tmp)) {
+            csvs = s.filter(p -> p.getFileName().toString().endsWith(".csv")).toList();
+        }
+        assertEquals(1, csvs.size(), "csv files: " + csvs);
+        List<String> lines = java.nio.file.Files.readAllLines(csvs.get(0)).stream().filter(l -> !l.isBlank()).toList();
+        assertEquals(3, lines.size(), "header + 2 data rows: " + lines);
+
+        waitUntil(() -> lb.experiments().size() == 2, 3000, "2 experiment results stored in LB");
+        assertEquals(2, lb.experiments().size());
+        assertEquals("ROUND_ROBIN", lb.pool().strategy().name(), "original algorithm restored");
+    }
+
     /** IT-28: defaultAlgorithm is the config file's algorithm at startup and does not follow set_algorithm. */
     @Test
     void it28_defaultAlgorithmFromConfigUnchangedBySetAlgorithm() throws Exception {

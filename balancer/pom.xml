@@ -12,6 +12,7 @@
   <dependencies>
     <dependency><groupId>ltm.lb</groupId><artifactId>common</artifactId></dependency>
     <dependency><groupId>ltm.lb</groupId><artifactId>backend</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>ltm.lb</groupId><artifactId>loadgen</artifactId><version>${project.version}</version><scope>test</scope></dependency>
   </dependencies>
   <build>
     <plugins>
