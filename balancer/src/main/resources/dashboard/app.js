@@ -7,8 +7,11 @@
   var algSel = $('algorithm');
   var cards = {};
   var HISTORY_MAX = 60;
+  var LABEL_BAND = 14; // px reserved at the top of each sparkline canvas for the max label
   var history = {}; // backend id → last <=60 p95 values (null = no data)
   var rlDirty = false;
+  var dwsActive = false;
+  var swDirty = false;
   var token = new URLSearchParams(location.search).get('token');
 
   function connect() {
@@ -29,17 +32,28 @@
     };
   }
 
-  function send(action, params, label) {
-    if (!ws || ws.readyState !== 1) { toast('Not connected', true); return; }
+  // hooks (optional): { onOk(result), onErr(text) } called on the matching ack.
+  function send(action, params, label, hooks) {
+    if (!ws || ws.readyState !== 1) {
+      toast('Not connected', true);
+      if (hooks && hooks.onErr) hooks.onErr('Not connected');
+      return;
+    }
     var id = 'c-' + (++cmdSeq);
-    pending[id] = label || action;
+    pending[id] = { label: label || action, hooks: hooks || null };
     ws.send(JSON.stringify({ type: 'command', id: id, action: action, params: params }));
   }
 
   function onAck(m) {
-    var label = pending[m.id] || m.id; delete pending[m.id];
-    if (m.ok) toast('✔ ' + label);
-    else toast('✘ ' + label + ': ' + (m.error ? m.error.code + ' – ' + m.error.message : 'failed'), true);
+    var p = pending[m.id] || { label: m.id, hooks: null }; delete pending[m.id];
+    if (m.ok) {
+      toast('✔ ' + p.label);
+      if (p.hooks && p.hooks.onOk) p.hooks.onOk(m.result);
+    } else {
+      var text = p.label + ': ' + (m.error ? m.error.code + ' – ' + m.error.message : 'failed');
+      toast('✘ ' + text, true);
+      if (p.hooks && p.hooks.onErr) p.hooks.onErr(text);
+    }
   }
 
   var ALG_LABELS = { LEAST_ACTIVE_REQUESTS: 'Least Active Requests', DYNAMIC_WEIGHTED_SCORING: 'Dynamic Weighted Scoring' };
@@ -68,6 +82,8 @@
     $('t-limited').textContent = fmtNum(t.rateLimited);
     $('t-retries').textContent = fmtNum(t.retries);
     $('t-5xx').textContent = fmtNum(t.status5xx);
+    dwsActive = s.algorithm === 'DYNAMIC_WEIGHTED_SCORING';
+    if (s.scoring) renderScoringPanel(s.scoring);
     var seen = {};
     s.backends.forEach(function (b) { seen[b.id] = true; renderBackend(b); });
     Object.keys(cards).forEach(function (id) { if (!seen[id]) { cards[id].root.remove(); delete cards[id]; delete history[id]; } });
@@ -94,10 +110,11 @@
     g.clearRect(0, 0, w, h);
     var max = 0, i;
     for (i = 0; i < hist.length; i++) if (hist[i] !== null && hist[i] > max) max = hist[i];
-    var pad = 3, step = w / (HISTORY_MAX - 1);
+    // Top band (LABEL_BAND px) is reserved for the max label; the line is drawn only below it (D-029).
+    var pad = 3, top = LABEL_BAND + pad, step = w / (HISTORY_MAX - 1);
     var x0 = w - (hist.length - 1) * step; // newest sample at right edge
     function px(k) { return x0 + k * step; }
-    function py(v) { return max > 0 ? h - pad - (v / max) * (h - 2 * pad) : h - pad; }
+    function py(v) { return max > 0 ? h - pad - (v / max) * (h - pad - top) : h - pad; }
     g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 1.5; g.lineJoin = 'round';
     var run = 0;
     g.beginPath();
@@ -117,9 +134,110 @@
     g.stroke();
     if (max > 0) {
       g.fillStyle = '#667085'; g.font = '10px system-ui, sans-serif'; g.textBaseline = 'top';
-      g.fillText(max.toFixed(1) + ' ms', 2, 0);
+      g.fillText('max ' + max.toFixed(1) + ' ms', 2, 1);
     }
   }
+
+  // ---- Scoring row (C, M, A, R bars + S) ----
+  var SCORE_KEYS = [['C', 'CPU load'], ['M', 'Heap usage'], ['A', 'Active load L/K'], ['R', 'Latency']];
+
+  function buildScoreRow() {
+    var sc = { root: el('div', 'score'), rows: {} };
+    SCORE_KEYS.forEach(function (k) {
+      var row = el('div', 'sc-row');
+      var lab = el('span', 'sc-k', k[0]); lab.title = k[1];
+      var track = el('div', 'sc-track'), fill = el('div', 'sc-fill'); track.appendChild(fill);
+      var val = el('span', 'sc-v', '–');
+      var tag = el('span', 'sc-tag', '');
+      row.appendChild(lab); row.appendChild(track); row.appendChild(val); row.appendChild(tag);
+      sc.root.appendChild(row);
+      sc.rows[k[0]] = { row: row, fill: fill, val: val, tag: tag };
+    });
+    var sRow = el('div', 'sc-s');
+    sRow.appendChild(el('span', 'sc-k', 'S'));
+    sc.s = el('b', 'sc-sv', '–'); sRow.appendChild(sc.s);
+    sc.note = el('span', 'sc-note', ''); sRow.appendChild(sc.note);
+    sc.root.appendChild(sRow);
+    return sc;
+  }
+
+  function pct1(v) { return typeof v === 'number' ? (v * 100).toFixed(1) + '%' : 'n/a'; }
+
+  function renderScore(sc, b) {
+    var score = b.score, m = b.metrics || null;
+    var supported = !m || m.supported !== false;
+    var stale = (score && score.stale) || [];
+    SCORE_KEYS.forEach(function (k) {
+      var r = sc.rows[k[0]], v = score ? score[k[0]] : null;
+      var has = typeof v === 'number';
+      var isStale = stale.indexOf(k[0]) >= 0;
+      r.fill.style.width = has ? (Math.max(0, Math.min(1, v)) * 100).toFixed(1) + '%' : '0%';
+      r.val.textContent = has ? v.toFixed(2) : '–';
+      r.tag.textContent = isStale ? 'stale' : '';
+      r.row.className = 'sc-row' + (isStale ? ' stale' : '');
+    });
+    sc.s.textContent = score && typeof score.S === 'number' ? score.S.toFixed(3) : '–';
+    sc.note.textContent = supported ? '' : 'no /metrics';
+    var lat = b.latencyMsEwma;
+    sc.root.title = 'cpu ' + (m ? pct1(m.cpu) : 'n/a') + ' · heap ' + (m ? pct1(m.mem) : 'n/a') +
+      ' · L/K ' + (m && m.inFlight !== null && m.inFlight !== undefined ? m.inFlight : '?') + '/' +
+      (m && m.capacity !== null && m.capacity !== undefined ? m.capacity : '?') +
+      ' · latency ' + (typeof lat === 'number' ? lat.toFixed(1) + ' ms' : 'n/a') +
+      (supported ? '' : ' · no /metrics') + (m && typeof m.ageMs === 'number' ? ' · age ' + m.ageMs + ' ms' : '');
+  }
+
+  // ---- Scoring panel ----
+  var W_KEYS = ['cpu', 'mem', 'load', 'latency'];
+  function showSwMsg(text, err) { var e = $('sw-msg'); e.textContent = text || ''; e.className = 'small ' + (err ? 'err-line' : 'muted'); }
+
+  function renderScoringPanel(sc) {
+    if (!swDirty && sc.weights) W_KEYS.forEach(function (k) { if (typeof sc.weights[k] === 'number') $('sw-' + k).value = sc.weights[k]; });
+    var sel = sc.selection === 'BEST' ? 'BEST' : 'P2C';
+    if (document.activeElement !== $('sel-' + sel)) $('sel-' + sel).checked = true;
+  }
+
+  $('sw-form').addEventListener('input', function () { swDirty = true; });
+  $('sw-save').onclick = function () {
+    var p = {};
+    for (var i = 0; i < W_KEYS.length; i++) {
+      var raw = $('sw-' + W_KEYS[i]).value, n = Number(raw);
+      if (raw === '' || !isFinite(n) || n < 0) { showSwMsg('Weights must be numbers >= 0', true); return; }
+      p[W_KEYS[i]] = n;
+    }
+    if (W_KEYS.every(function (k) { return p[k] === 0; })) { showSwMsg('Weights must not all be 0', true); return; }
+    showSwMsg('Saving…');
+    send('set_scoring_weights', p, 'scoring weights', {
+      onOk: function (res) {
+        var w = res && (res.weights || res);
+        W_KEYS.forEach(function (k) { if (w && typeof w[k] === 'number') $('sw-' + k).value = w[k]; });
+        swDirty = false;
+        showSwMsg('Saved (normalized): ' + W_KEYS.map(function (k) { return w && typeof w[k] === 'number' ? k + ' ' + w[k].toFixed(3) : k + ' ?'; }).join(', '));
+      },
+      onErr: function (t) { showSwMsg(t, true); }
+    });
+  };
+  ['P2C', 'BEST'].forEach(function (s) {
+    $('sel-' + s).onchange = function () {
+      if (!this.checked) return;
+      showSwMsg('');
+      send('set_scoring_selection', { selection: s }, 'selection → ' + s, { onErr: function (t) { showSwMsg(t, true); } });
+    };
+  });
+
+  // ---- Add server ----
+  function showAddMsg(text, err) { var e = $('add-msg'); e.textContent = text || ''; e.className = 'small ' + (err ? 'err-line' : 'muted'); }
+  $('add-btn').onclick = function () {
+    var id = $('add-id').value.trim(), host = $('add-host').value.trim();
+    var port = Number($('add-port').value), weight = Number($('add-weight').value);
+    if (!id || !host) { showAddMsg('id and host are required', true); return; }
+    if (!(port >= 1 && port <= 65535) || port % 1 !== 0) { showAddMsg('port must be 1-65535', true); return; }
+    if (!(weight >= 1 && weight <= 100) || weight % 1 !== 0) { showAddMsg('weight must be 1-100', true); return; }
+    showAddMsg('Adding…');
+    send('add_backend', { id: id, host: host, port: port, weight: weight }, 'add ' + id, {
+      onOk: function () { showAddMsg('Added ' + id); $('add-id').value = ''; $('add-port').value = ''; },
+      onErr: function (t) { showAddMsg(t, true); }
+    });
+  };
 
   function renderBackend(b) {
     var c = cards[b.id];
@@ -140,6 +258,7 @@
        ['share', 'Share of traffic'], ['failures', 'Failures'], ['latency', 'Avg latency']].forEach(function (f) {
         c.kv.appendChild(el('span', '', f[1])); c.fields[f[0]] = el('b'); c.kv.appendChild(c.fields[f[0]]);
       });
+      c.score = buildScoreRow(); c.root.appendChild(c.score.root);
       c.pct = el('div', 'pct');
       c.pctFields = {};
       [['p50', 'p50'], ['p95', 'p95'], ['p99', 'p99']].forEach(function (f) {
@@ -175,12 +294,33 @@
         send(action, { backendId: b.id }, action + ' ' + b.id);
       };
       c.root.appendChild(c.drainBtn);
+      // Remove with an in-page confirmation step (no browser dialog).
+      c.rmBox = el('div', 'rm');
+      c.rmBtn = el('button', 'secondary danger', 'Remove');
+      c.rmAsk = el('span', 'rm-ask'); c.rmAsk.style.display = 'none';
+      var rmYes = el('button', 'danger', 'Confirm remove');
+      var rmNo = el('button', 'secondary', 'Cancel');
+      c.rmAsk.appendChild(el('span', 'rm-q', 'Remove ' + b.id + '?'));
+      c.rmAsk.appendChild(rmYes); c.rmAsk.appendChild(rmNo);
+      c.rmErr = el('div', 'err-line'); c.rmErr.style.display = 'none';
+      function rmReset() { c.rmAsk.style.display = 'none'; c.rmBtn.style.display = ''; }
+      c.rmBtn.onclick = function () { c.rmErr.style.display = 'none'; c.rmBtn.style.display = 'none'; c.rmAsk.style.display = ''; };
+      rmNo.onclick = rmReset;
+      rmYes.onclick = function () {
+        rmReset();
+        send('remove_backend', { backendId: b.id }, 'remove ' + b.id, {
+          onErr: function (t) { c.rmErr.textContent = t; c.rmErr.style.display = ''; }
+        });
+      };
+      c.rmBox.appendChild(c.rmBtn); c.rmBox.appendChild(c.rmAsk);
+      c.root.appendChild(c.rmBox); c.root.appendChild(c.rmErr);
       c.probe = el('div', 'probe'); c.root.appendChild(c.probe);
       cards[b.id] = c;
       $('backends').appendChild(c.root);
     }
     c.draining = b.draining === true;
-    c.root.className = 'card ' + b.status + (c.draining ? ' draining' : '');
+    c.root.className = 'card ' + b.status + (c.draining ? ' draining' : '') + (dwsActive ? ' dws' : '');
+    renderScore(c.score, b);
     c.badge.className = 'badge ' + b.status; c.badge.textContent = b.status;
     c.drainBadge.style.display = c.draining ? '' : 'none';
     c.drainBtn.textContent = c.draining ? 'Undrain' : 'Drain';

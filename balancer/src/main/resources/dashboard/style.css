@@ -37,7 +37,32 @@ h2 { font-size: 1rem; margin: 8px 0; color: #475467; text-transform: uppercase; 
 .pct-cell { display: flex; flex-direction: column; align-items: flex-start; }
 .pct-k { color: #667085; font-size: .75rem; text-transform: uppercase; }
 .pct-v { font-variant-numeric: tabular-nums; }
-.spark { display: block; width: 100%; height: 40px; margin-top: 4px; background: #f6f7f9; border-radius: 4px; }
+.score { margin-top: 8px; padding: 6px 8px; background: #f6f7f9; border-radius: 6px; font-size: .78rem; }
+.sc-row { display: grid; grid-template-columns: 14px 1fr 34px 34px; gap: 6px; align-items: center; margin-bottom: 3px; }
+.sc-k { font-weight: 700; color: #475467; }
+.sc-track { height: 8px; background: #e4e7ec; border-radius: 4px; overflow: hidden; }
+.sc-fill { height: 100%; width: 0; background: #1565c0; transition: width .3s; }
+.sc-v { font-variant-numeric: tabular-nums; text-align: right; }
+.sc-tag { font-size: .68rem; color: #98a2b3; font-style: italic; }
+.sc-row.stale { opacity: .55; filter: grayscale(1); }
+.sc-row.stale .sc-fill { background: #9e9e9e; }
+.sc-s { display: flex; gap: 6px; align-items: baseline; margin-top: 4px; }
+.sc-sv { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.sc-note { color: #c62828; font-size: .72rem; margin-left: auto; }
+.card.dws { box-shadow: 0 0 0 2px #1565c0, 0 1px 3px rgba(0,0,0,.12); }
+.card.dws .score { background: #e3effc; }
+.sw, .add { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border-top-color: #1565c0; margin-bottom: 12px; }
+.sw input[type=number], .add input { width: 80px; }
+.add input[type=text] { width: 100px; }
+.sw button, .add button, .sw .sel, .sw #sw-msg, .add #add-msg { grid-column: span 2; }
+.sw .sel { display: flex; flex-direction: column; gap: 4px; }
+.err-line { color: #c62828; }
+.rm { margin-top: 6px; }
+.rm-ask { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.rm-q { font-size: .85rem; font-weight: 600; }
+button.danger { background: #c62828; }
+button.secondary.danger { background: #8a3b3b; }
+.spark { display: block; width: 100%; height: 56px; margin-top: 4px; background: #f6f7f9; border-radius: 4px; }
 .share { height: 8px; background: #e4e7ec; border-radius: 4px; margin: 8px 0 4px; overflow: hidden; }
 .share > div { height: 100%; background: #1565c0; transition: width .3s; }
 .weight { display: flex; gap: 6px; align-items: center; margin-top: 8px; }

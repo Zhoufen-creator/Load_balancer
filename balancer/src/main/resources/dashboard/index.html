@@ -37,6 +37,28 @@
     <div id="backends" class="backends"></div>
   </section>
   <aside>
+    <h2>Scoring</h2>
+    <div class="card sw" id="sw-form">
+      <label>cpu <input type="number" id="sw-cpu" min="0" step="0.05"></label>
+      <label>mem <input type="number" id="sw-mem" min="0" step="0.05"></label>
+      <label>load <input type="number" id="sw-load" min="0" step="0.05"></label>
+      <label>latency <input type="number" id="sw-latency" min="0" step="0.05"></label>
+      <button id="sw-save">Save weights</button>
+      <div class="sel">
+        <label><input type="radio" name="sel" id="sel-P2C" value="P2C" checked> P2C</label>
+        <label><input type="radio" name="sel" id="sel-BEST" value="BEST"> BEST — experiments only</label>
+      </div>
+      <div id="sw-msg" class="small muted"></div>
+    </div>
+    <h2>Add server</h2>
+    <div class="card add">
+      <label>id <input type="text" id="add-id" maxlength="32"></label>
+      <label>host <input type="text" id="add-host" value="127.0.0.1"></label>
+      <label>port <input type="number" id="add-port" min="1" max="65535" step="1"></label>
+      <label>weight <input type="number" id="add-weight" min="1" max="100" step="1" value="1"></label>
+      <button id="add-btn">Add server</button>
+      <div id="add-msg" class="small muted"></div>
+    </div>
     <h2>Rate limit</h2>
     <div class="card rl">
       <label><input type="checkbox" id="rl-enabled"> enabled</label>
