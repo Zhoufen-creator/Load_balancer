@@ -1,104 +1,243 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LTM Load Balancer — Dashboard</title>
+<title>Load Balancer · Dashboard</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <span id="conn" class="conn off" title="Dashboard WebSocket">●</span>
-    <h1>LTM Load Balancer</h1>
-    <span id="uptime" class="muted"></span>
-  </div>
-  <div class="controls">
-    <label>Algorithm
-      <select id="algorithm"></select>
-    </label>
-    <button id="alg-default" class="secondary" style="display:none" title="Switch back to the algorithm from the config file">Back to default</button>
-  </div>
-</header>
+<div class="app" id="app">
 
-<section class="totals" id="totals">
-  <div class="stat"><div class="v" id="t-rps">0</div><div class="k">req/s</div></div>
-  <div class="stat"><div class="v" id="t-requests">0</div><div class="k">requests</div></div>
-  <div class="stat"><div class="v" id="t-conns">0</div><div class="k">active connections</div></div>
-  <div class="stat"><div class="v" id="t-active">0</div><div class="k">active requests</div></div>
-  <div class="stat"><div class="v" id="t-tunnels">0</div><div class="k">WebSocket clients</div></div>
-  <div class="stat"><div class="v" id="t-limited">0</div><div class="k">rate-limited</div></div>
-  <div class="stat"><div class="v" id="t-retries">0</div><div class="k">retries</div></div>
-  <div class="stat bad"><div class="v" id="t-5xx">0</div><div class="k">5xx</div></div>
-</section>
-
-<main class="layout">
-  <section>
-    <h2>Backends</h2>
-    <div id="backends" class="backends"></div>
-  </section>
-  <aside>
-    <h2>Scoring</h2>
-    <div class="card sw" id="sw-form">
-      <label>cpu <input type="number" id="sw-cpu" min="0" step="0.05"></label>
-      <label>mem <input type="number" id="sw-mem" min="0" step="0.05"></label>
-      <label>load <input type="number" id="sw-load" min="0" step="0.05"></label>
-      <label>latency <input type="number" id="sw-latency" min="0" step="0.05"></label>
-      <button id="sw-save">Save weights</button>
-      <div class="sel">
-        <label><input type="radio" name="sel" id="sel-P2C" value="P2C" checked> P2C</label>
-        <label><input type="radio" name="sel" id="sel-BEST" value="BEST"> BEST — experiments only</label>
+  <!-- ============ sidebar ============ -->
+  <nav class="side" aria-label="Điều hướng">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v4M12 9l-7 6M12 9l7 6M12 9v6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/><circle cx="12" cy="4" r="2" fill="currentColor"/><circle cx="5" cy="17" r="2.6" fill="currentColor"/><circle cx="12" cy="17" r="2.6" fill="currentColor"/><circle cx="19" cy="17" r="2.6" fill="currentColor"/></svg>
       </div>
-      <div id="sw-msg" class="small muted"></div>
+      <div class="brand-text"><b>Load Balancer</b><span>Dashboard quản trị</span></div>
     </div>
-    <h2>Add server</h2>
-    <div class="card add">
-      <label>id <input type="text" id="add-id" maxlength="32"></label>
-      <label>host <input type="text" id="add-host" value="127.0.0.1"></label>
-      <label>port <input type="number" id="add-port" min="1" max="65535" step="1"></label>
-      <label>weight <input type="number" id="add-weight" min="1" max="100" step="1" value="1"></label>
-      <button id="add-btn">Add server</button>
-      <div id="add-msg" class="small muted"></div>
+    <div class="nav">
+      <a href="#overview" data-page="overview">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+        <span>Tổng quan</span></a>
+      <a href="#servers" data-page="servers">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><circle cx="7" cy="7.5" r="1" class="fill"/><circle cx="7" cy="16.5" r="1" class="fill"/></svg>
+        <span>Server</span></a>
+      <a href="#settings" data-page="settings">
+        <svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <span>Cấu hình</span></a>
+      <a href="#experiments" data-page="experiments">
+        <svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></svg>
+        <span>Thí nghiệm</span></a>
     </div>
-    <h2>Rate limit</h2>
-    <div class="card rl">
-      <label><input type="checkbox" id="rl-enabled"> enabled</label>
-      <label><input type="checkbox" id="rl-exempt"> loopback exempt</label>
-      <label>burst <input type="number" id="rl-capacity" min="1" step="1"></label>
-      <label>refill/s <input type="number" id="rl-refill" min="0.1" step="0.5"></label>
-      <button id="rl-apply">Apply</button>
-      <div id="rl-top" class="muted small"></div>
+    <div class="side-foot">
+      <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">Đang kết nối…</span></div>
+      <div class="uptime" id="uptime"></div>
     </div>
-    <h2>Events</h2>
-    <ol id="events" class="events"></ol>
-  </aside>
-</main>
+  </nav>
 
-<section class="experiments">
-  <div class="exp-head">
-    <h2>Experiments</h2>
-    <span id="exp-clear-box">
-      <button id="exp-clear" class="secondary danger">Clear</button>
-      <span id="exp-clear-ask" class="rm-ask" style="display:none">
-        <span class="rm-q">Clear all experiment results?</span>
-        <button id="exp-clear-yes" class="danger">Confirm clear</button>
-        <button id="exp-clear-no" class="secondary">Cancel</button>
-      </span>
-    </span>
+  <!-- ============ main ============ -->
+  <div class="main">
+    <header class="top">
+      <div>
+        <h1 id="page-title">Tổng quan</h1>
+        <div class="sub" id="page-sub">Tình trạng load balancer và các server</div>
+      </div>
+      <div class="top-actions">
+        <label class="alg-pick" title="Thuật toán chia tải đang dùng">
+          <span>Thuật toán</span>
+          <select id="alg-quick" aria-label="Thuật toán chia tải"></select>
+        </label>
+        <button class="btn" id="demo-toggle" title="Công cụ tạo tải và gây sự cố cho buổi demo">
+          <svg viewBox="0 0 24 24" width="16" height="16"><path d="M13 2 4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          Công cụ demo
+        </button>
+      </div>
+    </header>
+
+    <!-- ---------- overview ---------- -->
+    <section class="page" id="page-overview">
+      <div class="kpis">
+        <div class="kpi"><div class="k">Request / giây</div><div class="v" id="k-rps">–</div><div class="h">qua load balancer</div></div>
+        <div class="kpi"><div class="k">Tổng request</div><div class="v" id="k-total">–</div><div class="h" id="k-total-h">từ khi khởi động</div></div>
+        <div class="kpi" id="kpi-5xx"><div class="k">Lỗi trả về client</div><div class="v" id="k-5xx">–</div><div class="h" id="k-5xx-h">mã 5xx</div></div>
+        <div class="kpi"><div class="k">Chuyển server khi lỗi</div><div class="v" id="k-retry">–</div><div class="h">request được gửi lại server khác</div></div>
+        <div class="kpi"><div class="k">Kết nối đang mở</div><div class="v" id="k-conns">–</div><div class="h" id="k-conns-h">&nbsp;</div></div>
+        <div class="kpi" id="kpi-up"><div class="k">Server hoạt động</div><div class="v" id="k-up">–</div><div class="h" id="k-up-h">&nbsp;</div></div>
+      </div>
+
+      <div class="ov-grid">
+        <div class="ov-main">
+          <div class="servers" id="ov-servers"></div>
+          <section class="card">
+            <div class="card-head">
+              <div><h2>Lưu lượng từng server</h2><div class="muted small">request / giây, 60 giây gần nhất</div></div>
+              <div class="legend" id="ov-legend"></div>
+            </div>
+            <div class="chart-wrap" id="ov-chart"></div>
+          </section>
+        </div>
+        <section class="card events-card">
+          <div class="card-head"><h2>Diễn biến</h2><span class="muted small">sự kiện của load balancer</span></div>
+          <ol class="events" id="events"></ol>
+        </section>
+      </div>
+    </section>
+
+    <!-- ---------- servers ---------- -->
+    <section class="page" id="page-servers" hidden>
+      <section class="card">
+        <div class="card-head">
+          <div><h2 id="sv-chart-title">Theo dõi theo thời gian</h2><div class="muted small" id="sv-chart-sub">60 giây gần nhất</div></div>
+          <div class="seg" id="sv-metric" role="tablist" aria-label="Chỉ số">
+            <button data-m="rps" class="on">Request/giây</button>
+            <button data-m="cpu">CPU</button>
+            <button data-m="mem">RAM</button>
+            <button data-m="p95">Độ trễ p95</button>
+            <button data-m="inflight">Đang xử lý</button>
+          </div>
+        </div>
+        <div class="legend" id="sv-legend"></div>
+        <div class="chart-wrap" id="sv-chart"></div>
+      </section>
+
+      <div class="detail-grid" id="sv-cards"></div>
+
+      <section class="card add-card">
+        <div class="card-head"><div><h2>Thêm server</h2><div class="muted small">server mới được kiểm tra health trước khi nhận request</div></div></div>
+        <form class="add-form" id="add-form" autocomplete="off">
+          <label>ID<input id="add-id" placeholder="D" maxlength="16" required></label>
+          <label>Địa chỉ<input id="add-host" placeholder="127.0.0.1" required></label>
+          <label>Cổng<input id="add-port" type="number" min="1" max="65535" placeholder="9004" required></label>
+          <label>Trọng số<input id="add-weight" type="number" min="1" max="100" value="1" required></label>
+          <button class="btn primary" type="submit">Thêm</button>
+        </form>
+        <div class="form-msg" id="add-msg"></div>
+      </section>
+    </section>
+
+    <!-- ---------- settings ---------- -->
+    <section class="page" id="page-settings" hidden>
+      <section class="card">
+        <div class="card-head"><div><h2>Thuật toán chia tải</h2><div class="muted small">đổi ngay lập tức, không cần khởi động lại</div></div></div>
+        <div class="alg-list" id="alg-list" role="radiogroup" aria-label="Thuật toán chia tải"></div>
+      </section>
+
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head"><div><h2>Giới hạn request</h2><div class="muted small">chặn client gửi quá nhiều (trả về 429)</div></div></div>
+          <form class="stack-form" id="rl-form">
+            <label class="switch"><input type="checkbox" id="rl-enabled"><span></span>Bật giới hạn</label>
+            <label class="switch"><input type="checkbox" id="rl-exempt"><span></span>Bỏ qua client trên máy này (localhost)</label>
+            <div class="row2">
+              <label>Số request dồn tối đa<input type="number" id="rl-capacity" min="1"></label>
+              <label>Hồi lại mỗi giây<input type="number" id="rl-refill" min="0.1" step="0.1"></label>
+            </div>
+            <button class="btn primary" type="submit">Áp dụng</button>
+            <div class="form-msg" id="rl-msg"></div>
+          </form>
+          <div class="top-limited" id="rl-top"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div><h2>Tinh chỉnh DWS</h2><div class="muted small">chỉ dùng khi thuật toán là Dynamic Weighted Scoring</div></div></div>
+          <form class="stack-form" id="sw-form">
+            <div class="muted small">Mức ưu tiên của từng yếu tố khi chấm điểm server (tự chuẩn hoá về tổng 1).</div>
+            <div class="row4">
+              <label>CPU<input type="number" id="sw-cpu" min="0" step="0.05"></label>
+              <label>RAM<input type="number" id="sw-mem" min="0" step="0.05"></label>
+              <label>Số request<input type="number" id="sw-load" min="0" step="0.05"></label>
+              <label>Độ trễ<input type="number" id="sw-latency" min="0" step="0.05"></label>
+            </div>
+            <div class="field-label">Cách chọn server</div>
+            <div class="seg wide" id="sel-seg">
+              <button type="button" data-sel="P2C" title="Bốc ngẫu nhiên 2 server, chọn server điểm tốt hơn">Chọn 1 trong 2 ngẫu nhiên</button>
+              <button type="button" data-sel="BEST" title="Luôn chọn server điểm tốt nhất">Luôn chọn tốt nhất</button>
+            </div>
+            <button class="btn primary" type="submit">Lưu mức ưu tiên</button>
+            <div class="form-msg" id="sw-msg"></div>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <!-- ---------- experiments ---------- -->
+    <section class="page" id="page-experiments" hidden>
+      <section class="card">
+        <div class="card-head">
+          <div><h2>So sánh thuật toán</h2><div class="muted small">độ trễ p95 trung bình theo thuật toán, ghi bởi <code>loadgen experiment</code></div></div>
+          <label class="inline-select">Kịch bản <select id="exp-scenario"></select></label>
+        </div>
+        <div class="chart-wrap short" id="exp-chart"></div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Kết quả</h2>
+          <div class="confirm" id="exp-clear-box">
+            <button class="btn quiet danger" id="exp-clear">Xoá tất cả kết quả</button>
+            <span class="ask" hidden>Xoá hết kết quả? <button class="btn danger-solid" id="exp-clear-yes">Xoá</button><button class="btn" id="exp-clear-no">Huỷ</button></span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead><tr><th>Kịch bản</th><th>Nhãn</th><th>Thuật toán</th><th class="n">Số lần</th><th class="n">p95</th><th class="n">p50</th><th class="n">Thông lượng</th><th class="n">Tỉ lệ lỗi</th><th>Chia tải</th></tr></thead>
+            <tbody id="exp-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
   </div>
-  <div id="exp-err" class="err-line" style="display:none"></div>
-  <div class="card exp">
-    <div class="exp-wrap">
-      <table class="exp-table">
-        <thead><tr><th>Scenario</th><th>Label</th><th>Algorithm</th><th class="n">Runs</th><th class="n">Mean p95</th><th class="n">Mean p50</th><th class="n">Mean throughput</th><th class="n">Error rate</th><th>Share (mean)</th></tr></thead>
-        <tbody id="exp-body"><tr><td colspan="9" class="muted">No experiment results yet.</td></tr></tbody>
-      </table>
+
+  <!-- ============ demo drawer ============ -->
+  <aside class="drawer" id="drawer" aria-label="Công cụ demo" hidden>
+    <div class="drawer-head">
+      <div><h2>Công cụ demo</h2><div class="muted small" id="demo-status">tạo tải và gây sự cố để xem LB xử lý</div></div>
+      <button class="icon-btn" id="drawer-close" aria-label="Đóng">✕</button>
     </div>
-    <label class="exp-sel">Scenario <select id="exp-scenario"></select></label>
-    <canvas id="exp-chart" class="exp-chart" title="Mean p95 per algorithm for the selected scenario"></canvas>
-  </div>
-</section>
-<div id="toast" class="toast"></div>
+    <div class="drawer-body" id="demo-body">
+      <div class="demo-off" id="demo-off" hidden>
+        <b>Chưa kết nối được demo-console.</b>
+        <p>Công cụ này chạy kèm Docker: <code>docker compose up -d</code>, rồi mở dashboard tại <code>http://localhost:8081</code>.</p>
+      </div>
+      <div id="demo-on">
+        <div class="d-sec">
+          <div class="d-title">Gửi request</div>
+          <div class="d-stats" id="d-stats"></div>
+          <button class="btn primary" id="d-hit">Gửi 9 request</button>
+          <div class="chips" id="d-hit-result"></div>
+          <div class="d-sub">Tải nền liên tục</div>
+          <div class="seg wide" id="d-load">
+            <button data-rps="0">Tắt</button><button data-rps="50">50/s</button><button data-rps="100">100/s</button><button data-rps="200">200/s</button>
+          </div>
+          <div class="d-sub">Tải mạnh <span class="muted">2000 request, 16 luồng</span></div>
+          <button class="btn" id="d-burst">Chạy tải mạnh</button>
+          <div class="progress" id="d-burst-progress" hidden><div></div></div>
+          <div class="burst" id="d-burst-result"></div>
+        </div>
+        <div class="d-sec">
+          <div class="d-title">Gây sự cố</div>
+          <div class="fault-rows" id="d-faults"></div>
+        </div>
+        <div class="d-sec">
+          <div class="d-title">Kịch bản server yếu</div>
+          <div class="seg wide" id="d-weak"><button data-id="A">Làm yếu A</button><button data-id="B">Làm yếu B</button><button data-id="C">Làm yếu C</button></div>
+          <div class="hint">Một server tốn CPU gấp nhiều lần. Chạy tải mạnh với Round Robin rồi với DWS để so sánh.</div>
+        </div>
+        <div class="d-sec d-row">
+          <button class="btn" id="d-reset">↺ Khôi phục tất cả</button>
+          <button class="btn quiet" id="d-clear" title="Xoá bộ đếm và nhật ký của công cụ demo">Xoá số liệu</button>
+        </div>
+        <div class="d-sec">
+          <div class="d-title">Nhật ký demo</div>
+          <ol class="events compact" id="d-events"></ol>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>
