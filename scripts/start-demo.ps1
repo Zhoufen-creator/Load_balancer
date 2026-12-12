@@ -29,7 +29,7 @@ foreach ($id in 'A', 'B', 'C') {
         '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', "$root\scripts\backend.ps1", $id)
 }
 Start-Sleep -Milliseconds 800
-$lbCmd = "`$Host.UI.RawUI.WindowTitle = 'Load balancer :8080 / dashboard :8081'; java -jar balancer\target\balancer.jar --config $Config"
+$lbCmd = "`$Host.UI.RawUI.WindowTitle = 'Load balancer :8080 / dashboard :8081'; java -jar balancer\target\balancer.jar --config '$($Config -replace "'","''")'"
 Start-Process -FilePath $shell -WorkingDirectory $root -ArgumentList @('-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', $lbCmd)
 
 # wait for the dashboard
