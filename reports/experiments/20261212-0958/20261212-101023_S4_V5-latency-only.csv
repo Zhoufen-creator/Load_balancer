@@ -1,0 +1,4 @@
+scenario,label,algorithm,repeat,selection,weights,requests,concurrency,durationS,throughput,p50,p95,p99,errors,share_A,share_B
+S4,V5-latency-only,DYNAMIC_WEIGHTED_SCORING,1,P2C,0.0;0.0;0.0;1.0,3000,16,6.987,429.340,31.675,63.169,64.119,0,0.4960,0.5040
+S4,V5-latency-only,DYNAMIC_WEIGHTED_SCORING,2,P2C,0.0;0.0;0.0;1.0,3000,16,7.020,427.356,31.581,63.180,63.893,0,0.5087,0.4913
+S4,V5-latency-only,DYNAMIC_WEIGHTED_SCORING,3,P2C,0.0;0.0;0.0;1.0,3000,16,6.986,429.443,31.567,63.176,64.029,0,0.4890,0.5110
