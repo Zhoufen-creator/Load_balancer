@@ -381,6 +381,7 @@ class V2IT {
         }
         assertTrue(algorithms.contains("LEAST_ACTIVE_REQUESTS"), "hello.algorithms: " + algorithms);
         assertFalse(algorithms.contains("LEAST_CONNECTIONS"), "hello.algorithms: " + algorithms);
+        assertEquals("LEAST_ACTIVE_REQUESTS", hello.get("defaultAlgorithm").getAsString(), "alias in config -> canonical default");
 
         // snapshot of a config that used the alias
         assertEquals("LEAST_ACTIVE_REQUESTS", c.next("snapshot", 3000).get("algorithm").getAsString());
@@ -677,5 +678,163 @@ class V2IT {
             }
             assertEquals(120, total);
         }
+    }
+
+    // ------------------------------------------------------------------ experiments (FR-47) and hello v2 (FR-50)
+
+    static final String RESULT_JSON = "{\"scenario\":\"S2\",\"label\":\"main\",\"algorithm\":\"DYNAMIC_WEIGHTED_SCORING\",\"repeat\":%d,"
+            + "\"selection\":\"P2C\",\"weights\":{\"cpu\":0.35,\"mem\":0.15,\"load\":0.30,\"latency\":0.20},"
+            + "\"requests\":3000,\"concurrency\":16,\"durationS\":9.8,\"throughput\":306.1,\"p50\":41.2,\"p95\":%s,\"p99\":131.5,"
+            + "\"errors\":0,\"share\":{\"A\":0.41,\"B\":0.40,\"C\":0.19}}";
+
+    static String result(int repeat, String p95) {
+        return String.format(java.util.Locale.ROOT, RESULT_JSON, repeat, p95);
+    }
+
+    /** IT-24: experiment_result x2 then clear_experiments -> experiments with 1, 2, then 0 results; events emitted. */
+    @Test
+    void it24_experimentResultsStoredBroadcastAndCleared() throws Exception {
+        startLb(baseConfig());
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        c.next("hello", 2000);
+        assertEquals(0, c.next("experiments", 2000).getAsJsonArray("results").size(), "initial list is empty");
+
+        JsonObject ack = command(admin, c, "experiment_result", result(1, "88.0"));
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        com.google.gson.JsonArray l1 = c.next("experiments", 2000).getAsJsonArray("results");
+        assertEquals(1, l1.size());
+        JsonObject r1 = l1.get(0).getAsJsonObject();
+        assertTrue(r1.has("ts") && !r1.get("ts").getAsString().isEmpty(), "LB adds ts: " + r1);
+        java.time.OffsetDateTime.parse(r1.get("ts").getAsString()); // ISO-8601 with offset
+        assertEquals(ack.getAsJsonObject("result").get("ts").getAsString(), r1.get("ts").getAsString());
+        assertEquals("S2", r1.get("scenario").getAsString());
+        assertEquals("main", r1.get("label").getAsString());
+        assertEquals("DYNAMIC_WEIGHTED_SCORING", r1.get("algorithm").getAsString());
+        assertEquals(1, r1.get("repeat").getAsInt());
+        assertEquals("P2C", r1.get("selection").getAsString());
+        assertEquals(0.35, r1.getAsJsonObject("weights").get("cpu").getAsDouble(), 1e-9);
+        assertEquals(3000, r1.get("requests").getAsInt());
+        assertEquals(16, r1.get("concurrency").getAsInt());
+        assertEquals(9.8, r1.get("durationS").getAsDouble(), 1e-9);
+        assertEquals(306.1, r1.get("throughput").getAsDouble(), 1e-9);
+        assertEquals(88.0, r1.get("p95").getAsDouble(), 1e-9);
+        assertEquals(0, r1.get("errors").getAsInt());
+        assertEquals(0.19, r1.getAsJsonObject("share").get("C").getAsDouble(), 1e-9);
+        JsonObject ev = c.nextEvent("EXPERIMENT_RECORDED", 2000);
+        assertEquals("INFO", ev.get("level").getAsString());
+        JsonObject d = ev.getAsJsonObject("data");
+        assertEquals(List.of("scenario", "label", "algorithm", "repeat", "p95"), new ArrayList<>(d.keySet()));
+        assertEquals("S2", d.get("scenario").getAsString());
+        assertEquals(1, d.get("repeat").getAsInt());
+        assertEquals(88.0, d.get("p95").getAsDouble(), 1e-9);
+
+        // a non-DWS result: selection and weights null
+        String rr = result(2, "70.5").replace("\"DYNAMIC_WEIGHTED_SCORING\"", "\"ROUND_ROBIN\"")
+                .replace("\"selection\":\"P2C\"", "\"selection\":null")
+                .replace("\"weights\":{\"cpu\":0.35,\"mem\":0.15,\"load\":0.30,\"latency\":0.20}", "\"weights\":null");
+        ack = command(admin, c, "experiment_result", rr);
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        com.google.gson.JsonArray l2 = c.next("experiments", 2000).getAsJsonArray("results");
+        assertEquals(2, l2.size());
+        assertEquals(1, l2.get(0).getAsJsonObject().get("repeat").getAsInt(), "oldest first");
+        JsonObject r2 = l2.get(1).getAsJsonObject();
+        assertEquals("ROUND_ROBIN", r2.get("algorithm").getAsString());
+        assertTrue(r2.get("selection").isJsonNull() && r2.get("weights").isJsonNull(), r2.toString());
+        assertEquals(2, c.nextEvent("EXPERIMENT_RECORDED", 2000).getAsJsonObject("data").get("repeat").getAsInt());
+        assertEquals(2, lb.experiments().size());
+
+        ack = command(admin, c, "clear_experiments", "{}");
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        assertEquals(0, c.next("experiments", 2000).getAsJsonArray("results").size());
+        ev = c.nextEvent("EXPERIMENTS_CLEARED", 2000);
+        assertEquals("INFO", ev.get("level").getAsString());
+        assertEquals(0, ev.getAsJsonObject("data").size());
+        assertEquals(0, lb.experiments().size());
+    }
+
+    /** experiment_result validation: missing field -> BAD_REQUEST, wrong type or negative -> INVALID_VALUE; nothing stored. */
+    @Test
+    void experimentResultValidation() throws Exception {
+        startLb(baseConfig());
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        c.next("hello", 2000);
+
+        String noP95 = result(1, "88.0").replace("\"p95\":88.0,", "");
+        assertEquals("BAD_REQUEST", command(admin, c, "experiment_result", noP95).getAsJsonObject("error").get("code").getAsString());
+        assertEquals("BAD_REQUEST", command(admin, c, "experiment_result", result(1, "null"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("BAD_REQUEST", command(admin, c, "experiment_result", "{}").getAsJsonObject("error").get("code").getAsString());
+        assertEquals("BAD_REQUEST", command(admin, c, "experiment_result", result(1, "1").replace(",\"share\":{\"A\":0.41,\"B\":0.40,\"C\":0.19}", ""))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(1, "-1.5"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(1, "\"fast\""))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(-1, "1"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(1, "1").replace("\"requests\":3000", "\"requests\":2.5"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(1, "1").replace("\"label\":\"main\"", "\"label\":5"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(1, "1").replace("\"C\":0.19", "\"C\":-0.1"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals("INVALID_VALUE", command(admin, c, "experiment_result", result(1, "1").replace("\"share\":{\"A\":0.41,\"B\":0.40,\"C\":0.19}", "\"share\":[1]"))
+                .getAsJsonObject("error").get("code").getAsString());
+        assertEquals(0, lb.experiments().size(), "rejected results are not stored");
+        assertTrue(command(admin, c, "experiment_result", result(1, "0")).get("ok").getAsBoolean(), "p95 = 0 is valid");
+        assertEquals(1, lb.experiments().size());
+    }
+
+    /** A new dashboard gets hello, snapshot and experiments (with the current list) in that order; hello is version 2. */
+    @Test
+    void newClientGetsHelloSnapshotExperimentsInOrder() throws Exception {
+        startLb(baseConfig());
+        Collector first = new Collector();
+        WebSocket admin = adminWs(first);
+        first.next("hello", 2000);
+        assertTrue(command(admin, first, "experiment_result", result(1, "50")).get("ok").getAsBoolean());
+        assertTrue(command(admin, first, "experiment_result", result(2, "60")).get("ok").getAsBoolean());
+
+        Collector c = new Collector();
+        adminWs(c);
+        JsonObject hello = c.messages.poll(2, TimeUnit.SECONDS);
+        JsonObject snap = c.messages.poll(2, TimeUnit.SECONDS);
+        JsonObject exps = c.messages.poll(2, TimeUnit.SECONDS);
+        assertTrue(hello != null && snap != null && exps != null, "three messages on connect");
+        assertEquals("hello", hello.get("type").getAsString());
+        assertEquals("snapshot", snap.get("type").getAsString());
+        assertEquals("experiments", exps.get("type").getAsString());
+        assertEquals(2, hello.get("version").getAsInt());
+        assertTrue(hello.getAsJsonObject("features").get("experiments").getAsBoolean(), hello.toString());
+        assertEquals("ROUND_ROBIN", hello.get("defaultAlgorithm").getAsString());
+        com.google.gson.JsonArray results = exps.getAsJsonArray("results");
+        assertEquals(2, results.size());
+        assertEquals(1, results.get(0).getAsJsonObject().get("repeat").getAsInt());
+        assertEquals(60.0, results.get(1).getAsJsonObject().get("p95").getAsDouble(), 1e-9);
+    }
+
+    /** IT-28: defaultAlgorithm is the config file's algorithm at startup and does not follow set_algorithm. */
+    @Test
+    void it28_defaultAlgorithmFromConfigUnchangedBySetAlgorithm() throws Exception {
+        LbConfig cfg = baseConfig();
+        cfg.algorithm = "LEAST_ACTIVE_REQUESTS";
+        startLb(cfg);
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        assertEquals("LEAST_ACTIVE_REQUESTS", c.next("hello", 2000).get("defaultAlgorithm").getAsString());
+
+        JsonObject ack = command(admin, c, "set_algorithm", "{\"algorithm\":\"ROUND_ROBIN\"}");
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        assertEquals("ROUND_ROBIN", lb.pool().strategy().name());
+
+        // reconnect: the running algorithm changed, the default did not
+        admin.abort();
+        Collector c2 = new Collector();
+        adminWs(c2);
+        JsonObject hello = c2.next("hello", 2000);
+        assertEquals("LEAST_ACTIVE_REQUESTS", hello.get("defaultAlgorithm").getAsString());
+        assertEquals("ROUND_ROBIN", c2.next("snapshot", 2000).get("algorithm").getAsString());
     }
 }
