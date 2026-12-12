@@ -6,13 +6,16 @@ import ltm.lb.common.server.MiniHttpServer;
 import ltm.lb.common.server.MiniHttpServer.Response;
 import ltm.lb.common.util.Json;
 
-/** Admin plane: dashboard files, /api/snapshot, /ws/admin; optional token. */
+/** Admin plane: dashboard files, /api/snapshot, /ws/admin; optional token (not needed for the dashboard files). */
 public final class AdminServer {
     private final MiniHttpServer server = new MiniHttpServer("admin");
 
     public AdminServer(DashboardHub hub, SnapshotBuilder snapshots, RegistrationHandler registration, String token) {
         if (token != null) {
             server.filter(req -> {
+                if (isPublicAsset(req.path())) {
+                    return null; // the page and its JS/CSS hold no data; it passes ?token= on to /ws/admin
+                }
                 String t = req.param("token");
                 if (t == null) {
                     t = req.headers().get("X-Admin-Token");
@@ -27,6 +30,11 @@ public final class AdminServer {
         server.websocket("/ws/admin", hub);
         server.websocket("/ws/register", registration);
         server.maxWsMessageBytes(64 * 1024);
+    }
+
+    /** {@code /} and {@code /static/*}: served without the token so the dashboard can load and then authenticate. */
+    static boolean isPublicAsset(String path) {
+        return "/".equals(path) || (path.startsWith("/static/") && !path.contains(".."));
     }
 
     private static Response resource(String path, String type) throws IOException {

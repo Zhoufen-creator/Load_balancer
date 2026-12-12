@@ -510,6 +510,11 @@ class Ext2IT {
         }
     }
 
+    int getStatus(String url) throws Exception {
+        return http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).build(),
+                java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
     @Test
     void register_withAdminToken_requiresToken() throws Exception {
         LbConfig c = new LbConfig();
@@ -526,6 +531,13 @@ class Ext2IT {
             assertEquals(401, registerHandshakeStatus(secured.adminPort(), "/ws/register"));
             assertEquals(401, registerHandshakeStatus(secured.adminPort(), "/ws/register?token=wrong"));
             assertEquals(101, registerHandshakeStatus(secured.adminPort(), "/ws/register?token=s3cret"));
+            // the dashboard page and its files load without the token; data and commands still need it
+            String base = "http://127.0.0.1:" + secured.adminPort();
+            assertEquals(200, getStatus(base + "/"));
+            assertEquals(200, getStatus(base + "/static/app.js"));
+            assertEquals(401, getStatus(base + "/api/snapshot"));
+            assertEquals(200, getStatus(base + "/api/snapshot?token=s3cret"));
+            assertEquals(401, registerHandshakeStatus(secured.adminPort(), "/ws/admin"));
         } finally {
             secured.stop(200);
         }
