@@ -18,6 +18,7 @@ import java.util.logging.Logger;
 import ltm.lb.balancer.admin.AdminServer;
 import ltm.lb.balancer.admin.CommandHandler;
 import ltm.lb.balancer.admin.DashboardHub;
+import ltm.lb.balancer.admin.ExperimentStore;
 import ltm.lb.balancer.admin.RegistrationHandler;
 import ltm.lb.balancer.admin.SnapshotBuilder;
 import ltm.lb.balancer.config.LbConfig;
@@ -70,6 +71,8 @@ public final class LoadBalancer {
     private final MetricsCollector collector;
     /** Live DWS settings (from {@code cfg.scoring}), shared by DWS instances, commands and snapshots. */
     private final AtomicReference<ScoringSettings> scoring;
+    /** Last experiment results from {@code loadgen experiment} (FR-47), in memory only. */
+    private final ExperimentStore experiments;
     private ScheduledExecutorService scheduler;
     private volatile boolean stopped;
 
@@ -90,7 +93,10 @@ public final class LoadBalancer {
         this.rateLimiter = new RateLimiter(new RateLimiter.Settings(cfg.rateLimit.enabled, cfg.rateLimit.capacity,
                 cfg.rateLimit.refillPerSecond, cfg.rateLimit.exemptLoopback), clock);
         boolean metricsOn = cfg.metrics != null && cfg.metrics.enabled;
-        this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled, metricsOn);
+        this.experiments = new ExperimentStore();
+        // hello.defaultAlgorithm = the config file's algorithm at startup (D-031), canonical name; set_algorithm leaves it alone
+        this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled, metricsOn, experiments,
+                Strategies.canonicalName(cfg.algorithm));
         this.collector = metricsOn ? new MetricsCollector(pool, cfg.metrics, clock) : null;
         this.health = new HealthChecker(pool, new HealthProbe(cfg.healthCheck.path, cfg.healthCheck.timeoutMs),
                 cfg.healthCheck.healthyThreshold, cfg.healthCheck.unhealthyThreshold, hub);
@@ -115,7 +121,7 @@ public final class LoadBalancer {
                 new HeaderRewriter(new Ids()), hub, backendConnections);
         this.proxy = new ProxyServer(proxyCtx);
         this.snapshots = new SnapshotBuilder(pool, metrics, rateLimiter, clock, scoring);
-        this.commands = new CommandHandler(pool, rateLimiter, hub, scoring, clock);
+        this.commands = new CommandHandler(pool, rateLimiter, hub, scoring, clock, experiments);
         hub.wire(snapshots, commands);
         this.admin = new AdminServer(hub, snapshots, new RegistrationHandler(commands), cfg.admin.token);
     }
@@ -290,6 +296,11 @@ public final class LoadBalancer {
     /** Live DWS settings reference. */
     public AtomicReference<ScoringSettings> scoring() {
         return scoring;
+    }
+
+    /** Experiment result store shared by the command handler and the dashboard hub. */
+    public ExperimentStore experiments() {
+        return experiments;
     }
 
     public LbConfig config() {

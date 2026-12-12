@@ -1,6 +1,8 @@
 package ltm.lb.balancer.admin;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -31,6 +33,8 @@ public final class CommandHandler {
     /** Live DWS settings shared with every DWS instance this handler creates (and the snapshot). */
     private final AtomicReference<ScoringSettings> scoring;
     private final Clock clock;
+    /** Experiment results reported by {@code loadgen} (FR-47); the store notifies the dashboards itself. */
+    private final ExperimentStore experiments;
 
     /** Own default scoring settings and the system clock (tests that do not need DWS wiring). */
     public CommandHandler(BackendPool pool, RateLimiter rateLimiter, EventSink events) {
@@ -39,11 +43,22 @@ public final class CommandHandler {
 
     public CommandHandler(BackendPool pool, RateLimiter rateLimiter, EventSink events,
             AtomicReference<ScoringSettings> scoring, Clock clock) {
+        this(pool, rateLimiter, events, scoring, clock, new ExperimentStore());
+    }
+
+    public CommandHandler(BackendPool pool, RateLimiter rateLimiter, EventSink events,
+            AtomicReference<ScoringSettings> scoring, Clock clock, ExperimentStore experiments) {
         this.pool = pool;
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.scoring = scoring;
         this.clock = clock;
+        this.experiments = experiments;
+    }
+
+    /** The experiment result store. */
+    public ExperimentStore experiments() {
+        return experiments;
     }
 
     /** The live scoring settings reference. */
@@ -88,6 +103,8 @@ public final class CommandHandler {
                 case "remove_backend" -> removeBackend(params);
                 case "set_scoring_weights" -> setScoringWeights(params);
                 case "set_scoring_selection" -> setScoringSelection(params);
+                case "experiment_result" -> experimentResult(params);
+                case "clear_experiments" -> clearExperiments();
                 default -> throw new CommandError("UNKNOWN_ACTION", "unknown action '" + action + "'");
             };
             Map<String, Object> ack = new LinkedHashMap<>();
@@ -208,6 +225,132 @@ public final class CommandHandler {
 
     static double round3(double v) {
         return Math.round(v * 1000) / 1000.0;
+    }
+
+    private static final List<String> EXP_STRINGS = List.of("scenario", "label", "algorithm");
+    private static final List<String> EXP_INTS = List.of("repeat", "requests", "concurrency", "errors");
+    private static final List<String> EXP_NUMBERS = List.of("durationS", "throughput", "p50", "p95", "p99");
+    private static final List<String> EXP_REQUIRED = java.util.stream.Stream.of(EXP_STRINGS, EXP_INTS, EXP_NUMBERS, List.of("share"))
+            .flatMap(List::stream).toList();
+    /** Upper bound for integer fields, so every accepted value is exact as a double and fits a long. */
+    private static final double MAX_EXACT_INT = 9_007_199_254_740_991d;
+
+    /**
+     * experiment_result (API.md §3.4, FR-47): one result object as in the {@code experiments} message, without
+     * {@code ts}. Missing required field → BAD_REQUEST, wrong type or negative → INVALID_VALUE. The LB adds {@code ts},
+     * stores it (max 200, the store pushes {@code experiments}) and emits EXPERIMENT_RECORDED.
+     */
+    private Map<String, Object> experimentResult(JsonObject p) throws CommandError {
+        for (String f : EXP_REQUIRED) {
+            JsonElement e = p.get(f);
+            if (e == null || e.isJsonNull()) {
+                throw new CommandError("BAD_REQUEST", "params." + f + " is required");
+            }
+        }
+        Map<String, Object> strings = new LinkedHashMap<>();
+        for (String f : EXP_STRINGS) {
+            JsonElement e = p.get(f);
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isString() || e.getAsString().isBlank()) {
+                throw new CommandError("INVALID_VALUE", f + " must be a non-empty string");
+            }
+            strings.put(f, e.getAsString());
+        }
+        Map<String, Object> ints = new LinkedHashMap<>();
+        for (String f : EXP_INTS) {
+            double d = nonNegative(p.get(f), f, "an integer >= 0");
+            if (d != Math.rint(d) || d > MAX_EXACT_INT) {
+                throw new CommandError("INVALID_VALUE", f + " must be an integer >= 0 (got " + p.get(f) + ")");
+            }
+            ints.put(f, (long) d);
+        }
+        Map<String, Object> numbers = new LinkedHashMap<>();
+        for (String f : EXP_NUMBERS) {
+            numbers.put(f, nonNegative(p.get(f), f, "a number >= 0"));
+        }
+        Map<String, Object> share = numberMap(p.get("share"), "share");
+        String selection = null;
+        JsonElement se = p.get("selection");
+        if (se != null && !se.isJsonNull()) {
+            if (!se.isJsonPrimitive() || !se.getAsJsonPrimitive().isString()) {
+                throw new CommandError("INVALID_VALUE", "selection must be a string or null");
+            }
+            selection = se.getAsString();
+        }
+        JsonElement we = p.get("weights");
+        Map<String, Object> weights = we == null || we.isJsonNull() ? null : numberMap(we, "weights");
+
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("ts", clock.isoNow());
+        r.put("scenario", strings.get("scenario"));
+        r.put("label", strings.get("label"));
+        r.put("algorithm", strings.get("algorithm"));
+        r.put("repeat", ints.get("repeat"));
+        r.put("selection", selection);
+        r.put("weights", weights);
+        r.put("requests", ints.get("requests"));
+        r.put("concurrency", ints.get("concurrency"));
+        r.put("durationS", numbers.get("durationS"));
+        r.put("throughput", numbers.get("throughput"));
+        r.put("p50", numbers.get("p50"));
+        r.put("p95", numbers.get("p95"));
+        r.put("p99", numbers.get("p99"));
+        r.put("errors", ints.get("errors"));
+        r.put("share", share);
+        int size = experiments.add(r);
+        LOG.info("experiment result recorded: " + r.get("scenario") + "/" + r.get("label") + " " + r.get("algorithm")
+                + " run " + r.get("repeat") + " p95=" + r.get("p95") + " ms (" + size + " stored)");
+
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("scenario", r.get("scenario"));
+        d.put("label", r.get("label"));
+        d.put("algorithm", r.get("algorithm"));
+        d.put("repeat", r.get("repeat"));
+        d.put("p95", r.get("p95"));
+        events.emit("INFO", "EXPERIMENT_RECORDED", null, "Experiment " + r.get("scenario") + "/" + r.get("label") + ": "
+                + r.get("algorithm") + " run " + r.get("repeat") + ", p95 " + r.get("p95") + " ms", d);
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("ts", r.get("ts"));
+        res.put("stored", size);
+        return res;
+    }
+
+    /** clear_experiments (API.md §3.4): empty the store (the store pushes the empty list) and emit EXPERIMENTS_CLEARED. */
+    private Map<String, Object> clearExperiments() {
+        int removed = experiments.clear();
+        LOG.info("experiment results cleared (" + removed + " removed)");
+        events.emit("INFO", "EXPERIMENTS_CLEARED", null, "Experiment results cleared (" + removed + " removed)", new LinkedHashMap<>());
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("cleared", removed);
+        return r;
+    }
+
+    /** A finite JSON number >= 0, else INVALID_VALUE ("{name} must be {what}"). */
+    private static double nonNegative(JsonElement e, String name, String what) throws CommandError {
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+            throw new CommandError("INVALID_VALUE", name + " must be " + what);
+        }
+        double d;
+        try {
+            d = e.getAsDouble();
+        } catch (NumberFormatException ex) {
+            throw new CommandError("INVALID_VALUE", name + " must be " + what);
+        }
+        if (!Double.isFinite(d) || d < 0) {
+            throw new CommandError("INVALID_VALUE", name + " must be " + what + " (got " + e.getAsString() + ")");
+        }
+        return d;
+    }
+
+    /** A JSON object whose values are all numbers >= 0 (e.g. share: backend id → fraction). */
+    private static Map<String, Object> numberMap(JsonElement e, String name) throws CommandError {
+        if (!e.isJsonObject()) {
+            throw new CommandError("INVALID_VALUE", name + " must be an object of numbers >= 0");
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonElement> en : e.getAsJsonObject().entrySet()) {
+            m.put(en.getKey(), nonNegative(en.getValue(), name + "." + en.getKey(), "a number >= 0"));
+        }
+        return Collections.unmodifiableMap(m);
     }
 
     private Backend backend(JsonObject p) throws CommandError {

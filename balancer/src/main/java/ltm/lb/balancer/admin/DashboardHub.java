@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Logger;
 
 import com.google.gson.JsonObject;
@@ -21,16 +22,24 @@ import ltm.lb.common.util.Json;
 import ltm.lb.common.ws.FrameCodec;
 import ltm.lb.common.ws.WebSocketSession;
 
-/** Dashboard sessions: periodic snapshots, immediate events, commands → acks, ping/pong liveness. */
+/**
+ * Dashboard sessions: periodic snapshots, immediate events, commands → acks, ping/pong liveness, and (V2) the full
+ * experiment list after {@code hello} and on every {@link ExperimentStore} change.
+ */
 public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
     private static final Logger LOG = Logger.getLogger(DashboardHub.class.getName());
     private static final int RECENT_EVENTS = 50;
+    /** Session attribute holding the lock that keeps {@code experiments} pushes to one session in order. */
+    private static final String EXPERIMENTS_LOCK = "dashboard.experimentsLock";
 
     private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
     private final Deque<String> recent = new ArrayDeque<>();
     private final Clock clock;
     private final boolean stickyCookie;
     private final boolean metricsEnabled;
+    private final ExperimentStore experiments;
+    /** {@code algorithm} of the config file at startup (canonical name, D-031); never changed by set_algorithm. */
+    private final String defaultAlgorithm;
     private volatile SnapshotBuilder snapshots;
     private volatile CommandHandler commands;
 
@@ -44,9 +53,30 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
 
     /** @param metricsEnabled {@code metrics.enabled}, reported as {@code hello.features.metrics} */
     public DashboardHub(Clock clock, boolean stickyCookie, boolean metricsEnabled) {
+        this(clock, stickyCookie, metricsEnabled, new ExperimentStore(), "ROUND_ROBIN");
+    }
+
+    /**
+     * @param experiments      store whose changes are pushed to every dashboard as an {@code experiments} message
+     * @param defaultAlgorithm {@code algorithm} from the config file at startup, reported as {@code hello.defaultAlgorithm}
+     *                         (the v1 alias is mapped to its canonical name)
+     */
+    public DashboardHub(Clock clock, boolean stickyCookie, boolean metricsEnabled, ExperimentStore experiments,
+            String defaultAlgorithm) {
         this.clock = clock;
         this.stickyCookie = stickyCookie;
         this.metricsEnabled = metricsEnabled;
+        this.experiments = experiments;
+        this.defaultAlgorithm = Strategies.canonicalName(defaultAlgorithm);
+        experiments.addListener(this::broadcastExperiments);
+    }
+
+    public ExperimentStore experiments() {
+        return experiments;
+    }
+
+    public String defaultAlgorithm() {
+        return defaultAlgorithm;
     }
 
     public void wire(SnapshotBuilder snapshots, CommandHandler commands) {
@@ -124,6 +154,39 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         }
     }
 
+    /** Pushes the current full experiment list to every session (each send reads the newest list, see below). */
+    private void broadcastExperiments() {
+        for (WebSocketSession s : sessions) {
+            Thread.ofVirtual().start(() -> {
+                if (!sendExperiments(s)) {
+                    sessions.remove(s);
+                }
+            });
+        }
+    }
+
+    /**
+     * Sends the current list to one session. The list is read while holding that session's lock, so the last
+     * {@code experiments} message a dashboard receives always carries the newest state even if pushes race.
+     */
+    private boolean sendExperiments(WebSocketSession s) {
+        ReentrantLock lock = (ReentrantLock) s.attributes().computeIfAbsent(EXPERIMENTS_LOCK, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            return s.trySendText(Json.toJson(experimentsMessage()));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The {@code experiments} message (API.md §3.3): every stored result, newest last. */
+    public Map<String, Object> experimentsMessage() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "experiments");
+        m.put("results", experiments.list());
+        return m;
+    }
+
     public void closeAll() {
         for (WebSocketSession s : sessions) {
             s.close(FrameCodec.CLOSE_GOING_AWAY, "load balancer shutting down");
@@ -139,6 +202,10 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         if (snapshots != null) {
             session.sendText(Json.toJson(snapshots.build()));
         }
+        long seen = experiments.version();
+        if (!sendExperiments(session)) {
+            throw new IOException("dashboard closed during handshake");
+        }
         List<String> past;
         synchronized (recent) {
             past = new ArrayList<>(recent);
@@ -147,15 +214,19 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
             session.sendText(e);
         }
         sessions.add(session);
+        if (experiments.version() != seen) {
+            sendExperiments(session); // the store changed before this session was registered for pushes
+        }
     }
 
     /** The hello message sent first on every dashboard connection (API.md §3.3). */
     public Map<String, Object> hello() {
         Map<String, Object> hello = new LinkedHashMap<>();
         hello.put("type", "hello");
-        hello.put("version", 1);
+        hello.put("version", 2);
         hello.put("serverTime", clock.isoNow());
         hello.put("algorithms", Strategies.NAMES);
+        hello.put("defaultAlgorithm", defaultAlgorithm);
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("websocketProxy", true);
         f.put("rateLimit", true);
@@ -165,6 +236,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         f.put("latencyPercentiles", true);
         f.put("metrics", metricsEnabled);
         f.put("scoring", true);
+        f.put("experiments", true);
         hello.put("features", f);
         return hello;
     }
