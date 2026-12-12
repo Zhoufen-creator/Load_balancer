@@ -182,6 +182,18 @@ class UnitsTest {
     }
 
     @Test
+    void latencyEwmaRestartsAfterALongGap() {
+        LatencyEwma e = new LatencyEwma(0.2, 10_000);
+        e.record(300, 1_000);                // slow period
+        e.record(300, 2_000);
+        e.record(1, 12_000);                 // 10 s gap: blended (not more than restartAfterMs)
+        assertEquals(240.2, e.value(), 1e-9);
+        e.record(1, 22_001);                 // gap > 10 s: the old average is dropped
+        assertEquals(1.0, e.value(), 1e-9);
+        assertEquals(22_001, e.lastSampleMillis());
+    }
+
+    @Test
     void asyncWriterKeepsOrderAndLosesNoLine() throws Exception {
         List<String> out = Collections.synchronizedList(new ArrayList<>());
         // tiny queue: producers must block (not drop) while the writer catches up

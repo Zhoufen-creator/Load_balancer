@@ -29,7 +29,8 @@ public final class Backend {
     private final AtomicInteger activeTunnels = new AtomicInteger();
     private final LongAdder totalRequests = new LongAdder();
     private final LongAdder failures = new LongAdder();
-    private final LatencyEwma latency = new LatencyEwma(0.2);
+    /** Restarts after the default {@code scoring.latencyStaleMs} (10 s): a stale average is not blended into new samples. */
+    private final LatencyEwma latency = new LatencyEwma(0.2, 10_000);
     private final LatencyHistogram latencyHistogram;
     private final Clock clock;
     private final Set<Closeable> tunnels = ConcurrentHashMap.newKeySet();
