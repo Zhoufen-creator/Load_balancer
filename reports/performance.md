@@ -86,7 +86,7 @@ LB:     Requests: 2000  ok: 2000  failed: 0  duration: 4.97 s  throughput: 402.2
 | NFR | Target | Measured | Result |
 |-----|--------|----------|--------|
 | NFR-01 | >= 1000 concurrent client connections and 500 WebSocket tunnels without errors | 500/500 WS connected (A=166 B=167 C=167, reconnects 0, connectFailures 0) for 90 s while 20000 HTTP requests ran at concurrency 1000 (failed: 0, 200=20000); LB activeConnections peaked at 1500; `/api/snapshot` and GET via 8080 answered in 51/51 probes during (11 while HTTP load ran) and 5/5 after (see "NFR-01 (T-003)") | PASS |
-| NFR-02 | LB p50 overhead <= 5 ms | Re-measured after T-021/T-022 (3 runs): difference 10.2 / 9.1 / 6.4 ms (p50 direct 7.3 / 4.9 / 5.2 ms, via LB 17.5 / 14.0 / 11.6 ms); first measurement 16.7 ms | FAIL |
+| NFR-02 | LB p50 overhead <= 5 ms | Re-measured with `backendPool.enabled=true` (T-041, `DYNAMIC_WEIGHTED_SCORING`, 3 runs): difference 5.8 / 4.3 / 3.0 ms, mean 4.4 ms (p50 direct 6.0 / 6.1 / 5.3 ms, via LB 11.8 / 10.4 / 8.3 ms); same session with pool off: 8.2 / 7.2 / 5.0 ms, mean 6.8 ms; earlier (T-023, pool off): 10.2 / 9.1 / 6.4 ms; first measurement 16.7 ms | PASS on the mean (4.4 ms); run 1 is 5.8 ms, marginal (see "NFR-02 with connection pooling (v2)") |
 | NFR-03 | DOWN and UP detected <= 5 s | DOWN 2.85 / 2.82 / 2.74 s; UP 3.97 / 4.00 / 4.02 s | PASS |
 | NFR-04 | failed: 0 during backend kill/restart | Re-measured after T-021/T-022 (3 runs): failed: 0 of 180262 / 175701 / 182948; first measurement failed: 1 (502=1) of 142505 | PASS |
 | Throughput (reference only) | ~3x | 135.3 req/s direct, 402.2 req/s via LB, ratio 2.97x | informative (about 3x) |
@@ -285,3 +285,37 @@ LB responsiveness (snapshot `totals` and per-backend `activeTunnels` from the pr
 The LB log (stdout/stderr) has no WARN/SEVERE line and no exception for the run. About 18800 sockets were in TIME_WAIT right after the run (new backend connection per request, D-006); no failures came from it.
 
 Result: PASS. 0 errors in both loadgens, 500 / 500 WS clients connected with no reconnect, and the LB (proxy and admin) kept answering during and after the load. No errors, so no component is suspected. The high HTTP latency (p50 302 ms) is queueing of 1000 concurrent clients on one saturated 6-core machine, not a failure; NFR-01 has no latency target. Production code was not changed; all started processes were stopped.
+
+## NFR-02 with connection pooling (v2)
+
+- Date: 2026-12-12 (10:25-10:45 local time)
+- Machine: same as above (Windows 11, Intel Core i7-10750H, 6 cores / 12 logical, 15.8 GB RAM, Java 21.0.12.1); LB, 3 backends and loadgen on one machine over 127.0.0.1.
+- Commit: `3c50323` (fat jars already built, not rebuilt). Ports 8080, 8081, 9001-9003 free before and after.
+- Config: temporary copies of `config/lb-demo.json` outside the repo, identical except `"backendPool": { "enabled": true }` or `false`. Algorithm in both: `DYNAMIC_WEIGHTED_SCORING` (the current `lb-demo.json`, selection P2C, metrics polling on); rate limit exempts loopback.
+- Backends: `java -jar backend/target/backend.jar --id A|B|C --port 9001|9002|9003 --max-concurrent 0` (delay 0), started once and shared by the two phases.
+- Procedure: pool-on phase first, then pool-off phase in the same session (LB restarted with the other config). Per target (A direct, then via LB): 1 warm-up of 1000 requests (discarded), then 3 measured runs with a 30 s pause before each (TIME_WAIT).
+
+```
+java -jar balancer/target/balancer.jar --config <scratchpad>/lb-pool-true.json      (then lb-pool-false.json)
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:9001/api/info --requests 1000 --concurrency 50   (warm-up, discarded)
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:9001/api/info --requests 5000 --concurrency 50   (x3)
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:8080/api/info --requests 1000 --concurrency 50   (warm-up, discarded)
+java -jar loadgen/target/loadgen.jar http --url http://127.0.0.1:8080/api/info --requests 5000 --concurrency 50   (x3)
+```
+
+| Pool | Run | p50 direct (ms) | p50 via LB (ms) | difference (ms) | req/s direct | req/s via LB | <= 5 ms |
+|------|-----|-----------------|-----------------|-----------------|--------------|--------------|---------|
+| on | 1 | 6.0 | 11.8 | 5.8 | 6078.4 | 3166.7 | no |
+| on | 2 | 6.1 | 10.4 | 4.3 | 5859.5 | 3644.8 | yes |
+| on | 3 | 5.3 | 8.3 | 3.0 | 6587.9 | 4348.1 | yes |
+| on | mean | 5.8 | 10.2 | 4.4 | 6175.3 | 3719.9 | yes |
+| off | 1 | 5.1 | 13.3 | 8.2 | 6895.3 | 2867.0 | no |
+| off | 2 | 4.9 | 12.1 | 7.2 | 6822.5 | 3314.4 | no |
+| off | 3 | 5.3 | 10.3 | 5.0 | 6740.2 | 3785.7 | yes (equal to 5.0) |
+| off | mean | 5.1 | 11.9 | 6.8 | 6819.3 | 3322.4 | no |
+
+All 12 measured runs: `ok: 5000  failed: 0`, `Status: 200=5000`. Difference = p50 via LB minus p50 direct, per run.
+
+Result: PASS on the mean of the 3 runs with pooling on (4.4 ms <= 5 ms; the threshold was not relaxed), but not clean: run 1 is 5.8 ms (above 5 ms), runs 2 and 3 are 4.3 and 3.0 ms. With pooling off, the same session gives a mean of 6.8 ms (FAIL on the mean; 8.2 / 7.2 / 5.0 ms), so pooling lowers the mean p50 overhead by about 2.4 ms and raises LB throughput by about 12% (3720 vs 3322 req/s mean). Earlier (T-023, pool off, `ROUND_ROBIN`) differences were 10.2 / 9.1 / 6.4 ms.
+
+Caveats: run-to-run noise on this shared machine is about +-3 ms (direct p50 alone varies 4.6-7.3 ms between sessions), and both phases improve from run 1 to run 3 (JIT warm-up of the LB: one 1000-request warm-up is not enough). Pool-on run 1 is above 5 ms for that reason. The result is therefore marginal; a pass on the mean should not be read as a guaranteed margin. An earlier attempt of the same session was discarded because the pool-off LB could not bind 8080 (the pool-on LB was still running after the launcher process was stopped), so its pool-off numbers were really pool-on; the table above comes from the repeated, verified run (the pool-off LB log shows no bind error). Production code and `config/` were not changed.
