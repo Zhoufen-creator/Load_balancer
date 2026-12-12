@@ -70,6 +70,9 @@ public final class LoadGen {
             usage();
             System.exit(2);
         }
+        if ("experiment".equals(argv[0])) {
+            System.exit(ExperimentRunner.run(argv));
+        }
         try {
             Args a = Args.parse(argv, 1);
             switch (argv[0]) {
@@ -94,7 +97,12 @@ public final class LoadGen {
                 usage:
                   loadgen http  --url http://127.0.0.1:8080/api/info --requests 1000 --concurrency 50 [--duration-s N] [--timeout-ms 10000]
                   loadgen ws    --url ws://127.0.0.1:8080/ws/live --clients 30 [--duration-s 0]
-                  loadgen flood --url http://127.0.0.1:8080/api/info --rps 50 --duration-s 10""");
+                  loadgen flood --url http://127.0.0.1:8080/api/info --rps 50 --duration-s 10
+                  loadgen experiment --url http://127.0.0.1:8080/api/info --admin ws://127.0.0.1:8081/ws/admin [--admin-token T]
+                                     --algorithms ROUND_ROBIN,LEAST_ACTIVE_REQUESTS (--requests N | --duration-s T) --concurrency C
+                                     [--repeats 3] [--warmup-requests 200] [--pause-s 5] [--scenario S2] [--label main]
+                                     [--weights cpu,mem,load,latency] [--selection P2C|BEST] [--midrun SECONDS:URL]
+                                     [--after-run URL]... [--out reports/experiments] [--timeout-ms 10000]""");
     }
 
     private static HttpClient httpClient(int timeoutMs, ExecutorService exec) {
@@ -119,18 +127,34 @@ public final class LoadGen {
         URI uri = URI.create(url);
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
         HttpClient client = httpClient(timeoutMs, exec);
-        Stats stats = new Stats();
-        AtomicInteger next = new AtomicInteger();
-        long start = System.nanoTime();
-        long endAt = durationS > 0 ? start + durationS * 1_000_000_000L : Long.MAX_VALUE;
         if (durationS > 0) {
             System.out.printf("Running %d s with concurrency %d against %s%n", durationS, concurrency, url);
         } else {
             System.out.printf("Sending %d requests with concurrency %d to %s%n", requests, concurrency, url);
         }
+        Phase phase = runLoad(client, exec, uri, requests, durationS, concurrency, timeoutMs, durationS > 0);
+        phase.stats().printReport(phase.secs());
+        exec.shutdownNow();
+    }
+
+    /** Result of one load phase: the statistics and the wall time in seconds. */
+    record Phase(Stats stats, double secs) {
+    }
+
+    /**
+     * The load engine shared by the {@code http} and {@code experiment} modes: {@code concurrency} workers send GET
+     * requests until {@code requests} have been started, or until {@code durationS} seconds have passed when
+     * {@code durationS > 0}. The caller owns (and shuts down) the executor.
+     */
+    static Phase runLoad(HttpClient client, ExecutorService exec, URI uri, int requests, int durationS, int concurrency, int timeoutMs,
+            boolean progressLines) {
+        Stats stats = new Stats();
+        AtomicInteger next = new AtomicInteger();
+        long start = System.nanoTime();
+        long endAt = durationS > 0 ? start + durationS * 1_000_000_000L : Long.MAX_VALUE;
         CountDownLatch done = new CountDownLatch(concurrency);
         Thread progress = null;
-        if (durationS > 0) {
+        if (progressLines) {
             progress = Thread.ofVirtual().start(() -> {
                 long last = 0;
                 try {
@@ -181,8 +205,7 @@ public final class LoadGen {
             progress.interrupt();
         }
         double secs = (System.nanoTime() - start) / 1e9;
-        stats.printReport(secs);
-        exec.shutdownNow();
+        return new Phase(stats, secs);
     }
 
     /** Thread-safe request statistics. */
@@ -252,8 +275,17 @@ public final class LoadGen {
         }
 
         static double pct(List<Double> sorted, double p) {
-            int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
-            return sorted.get(Math.max(0, Math.min(sorted.size() - 1, idx)));
+            return ExperimentSummary.percentile(sorted, p);
+        }
+
+        /** A sorted copy of every recorded latency (ms). */
+        List<Double> sortedLatencies() {
+            List<Double> l;
+            synchronized (latencies) {
+                l = new ArrayList<>(latencies);
+            }
+            l.sort(Double::compare);
+            return l;
         }
     }
 
