@@ -175,12 +175,19 @@ class V2IT {
 
     // ------------------------------------------------------------------ scenarios
 
-    /** Minimal HTTP backend that answers 200 to everything and counts requests per path. */
+    /** Minimal HTTP backend that answers 200 to everything (or 404 to /metrics) and counts requests per path. */
     static final class CountingBackend implements AutoCloseable {
         final java.net.ServerSocket server;
         final Map<String, java.util.concurrent.atomic.AtomicInteger> hits = new java.util.concurrent.ConcurrentHashMap<>();
+        /** When true, {@code /metrics} answers 404 (a backend without the v2 metrics endpoint). */
+        final boolean noMetrics;
 
         CountingBackend() throws IOException {
+            this(false);
+        }
+
+        CountingBackend(boolean noMetrics) throws IOException {
+            this.noMetrics = noMetrics;
             server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
             Thread t = new Thread(() -> {
                 while (!server.isClosed()) {
@@ -207,9 +214,11 @@ class V2IT {
                 }
                 String path = line.split(" ")[1];
                 hits.computeIfAbsent(path, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
-                String body = path.equals("/metrics") ? "{\"cpu\":0.1,\"mem\":0.2,\"capacity\":8,\"inFlight\":0}" : "{\"status\":\"ok\"}";
+                boolean notFound = noMetrics && path.equals("/metrics");
+                String body = notFound ? "{\"error\":\"not found\"}"
+                        : path.equals("/metrics") ? "{\"cpu\":0.1,\"mem\":0.2,\"capacity\":8,\"inFlight\":0}" : "{\"status\":\"ok\"}";
                 byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                s.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length
+                s.getOutputStream().write(("HTTP/1.1 " + (notFound ? "404 Not Found" : "200 OK") + "\r\nContent-Type: application/json\r\nContent-Length: " + b.length
                         + "\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
                 s.getOutputStream().write(b);
                 s.getOutputStream().flush();
@@ -515,6 +524,158 @@ class V2IT {
         assertEquals("BEST", lb.scoring().get().selection().name());
         for (int i = 0; i < 5; i++) {
             assertEquals(200, get("/"));
+        }
+    }
+
+    /** Result of one load phase: requests per X-Served-By and the number of failed requests. */
+    record LoadResult(Map<String, Integer> servedBy, int errors, int total) {
+        double share(String id) {
+            return total == 0 ? 0 : servedBy.getOrDefault(id, 0) / (double) total;
+        }
+    }
+
+    /** Sends {@code requests} GETs of {@code path} through the LB with {@code concurrency} workers. */
+    LoadResult load(String path, int requests, int concurrency) throws InterruptedException {
+        java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger errors = new java.util.concurrent.atomic.AtomicInteger();
+        Map<String, java.util.concurrent.atomic.AtomicInteger> served = new java.util.concurrent.ConcurrentHashMap<>();
+        URI uri = URI.create("http://127.0.0.1:" + lb.port() + path);
+        List<Thread> workers = new ArrayList<>();
+        for (int i = 0; i < concurrency; i++) {
+            workers.add(Thread.ofVirtual().start(() -> {
+                while (next.getAndIncrement() < requests) {
+                    try {
+                        java.net.http.HttpResponse<String> r = http.send(java.net.http.HttpRequest.newBuilder(uri)
+                                .timeout(Duration.ofSeconds(10)).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                        if (r.statusCode() != 200) {
+                            errors.incrementAndGet();
+                        }
+                        String by = r.headers().firstValue("X-Served-By").orElse("?");
+                        served.computeIfAbsent(by, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+                    } catch (Exception e) {
+                        errors.incrementAndGet();
+                    }
+                }
+            }));
+        }
+        for (Thread w : workers) {
+            w.join(120_000);
+        }
+        Map<String, Integer> counts = new java.util.TreeMap<>();
+        served.forEach((k, v) -> counts.put(k, v.get()));
+        return new LoadResult(counts, errors.get(), requests);
+    }
+
+    /**
+     * IT-21: heterogeneous backends (C slow, half the permits). DWS must send C clearly less traffic than RR
+     * (share C under DWS &lt; share C under RR - 0.08) without any failed request.
+     */
+    @Test
+    void it21_dwsShiftsTrafficAwayFromWeakBackend() throws Exception {
+        backends.values().forEach(BackendApp::kill);
+        backends.clear();
+        backends.put("A", new BackendApp(new BackendApp.Options("A", "127.0.0.1", 0, "#000000", 20, 8, 2, null)).start());
+        backends.put("B", new BackendApp(new BackendApp.Options("B", "127.0.0.1", 0, "#000000", 20, 8, 2, null)).start());
+        backends.put("C", new BackendApp(new BackendApp.Options("C", "127.0.0.1", 0, "#000000", 20, 4, 15, null)).start());
+
+        LbConfig cfg = baseConfig();
+        cfg.healthCheck.intervalMs = 1000; // CPU-heavy phase must not make a backend flap DOWN
+        cfg.healthCheck.timeoutMs = 800;
+        startLb(cfg);
+        Collector c = new Collector();
+        WebSocket admin = adminWs(c);
+        c.next("hello", 2000);
+        assertEquals("ROUND_ROBIN", lb.pool().strategy().name());
+
+        LoadResult rr = load("/api/info", 1500, 12);
+
+        // metrics (cpu, mem, capacity) must be known for every backend before the DWS phase
+        waitUntil(() -> {
+            try {
+                for (JsonElement e : adminSnapshot().getAsJsonArray("backends")) {
+                    JsonObject m = e.getAsJsonObject().getAsJsonObject("metrics");
+                    for (String k : List.of("cpu", "mem", "capacity")) {
+                        if (m.get(k) == null || m.get(k).isJsonNull()) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            } catch (Exception ex) {
+                return false;
+            }
+        }, 5000, "metrics.cpu/mem/capacity for all backends");
+
+        JsonObject ack = command(admin, c, "set_algorithm", "{\"algorithm\":\"DYNAMIC_WEIGHTED_SCORING\"}");
+        assertTrue(ack.get("ok").getAsBoolean(), ack.toString());
+        assertEquals("DYNAMIC_WEIGHTED_SCORING", lb.pool().strategy().name());
+
+        LoadResult dws = load("/api/info", 1500, 12);
+
+        String msg = String.format("IT-21 share C: RR=%.3f %s, DWS=%.3f %s", rr.share("C"), rr.servedBy(), dws.share("C"),
+                dws.servedBy());
+        System.out.println(msg);
+        assertEquals(0, rr.errors(), "RR errors; " + msg);
+        assertEquals(0, dws.errors(), "DWS errors; " + msg);
+        assertTrue(dws.share("C") < rr.share("C") - 0.08, msg);
+    }
+
+    /**
+     * IT-22: backends without /metrics (404) under DWS. Requests still succeed; the snapshot reports
+     * metrics.supported = false and score.stale contains C and M for every backend.
+     */
+    @Test
+    void it22_dwsWithBackendsWithoutMetrics() throws Exception {
+        try (CountingBackend fa = new CountingBackend(true); CountingBackend fb = new CountingBackend(true);
+                CountingBackend fc = new CountingBackend(true)) {
+            LbConfig cfg = baseConfig();
+            cfg.backends.clear();
+            cfg.backends.add(new LbConfig.BackendDef("A", "127.0.0.1", fa.server.getLocalPort(), 1));
+            cfg.backends.add(new LbConfig.BackendDef("B", "127.0.0.1", fb.server.getLocalPort(), 1));
+            cfg.backends.add(new LbConfig.BackendDef("C", "127.0.0.1", fc.server.getLocalPort(), 1));
+            cfg.algorithm = "DYNAMIC_WEIGHTED_SCORING";
+            cfg.metrics.intervalMs = 200;
+            cfg.metrics.timeoutMs = 100;
+            startLb(cfg);
+            assertEquals("DYNAMIC_WEIGHTED_SCORING", lb.pool().strategy().name());
+
+            waitUntil(() -> {
+                try {
+                    for (JsonElement e : adminSnapshot().getAsJsonArray("backends")) {
+                        if (e.getAsJsonObject().getAsJsonObject("metrics").get("supported").getAsBoolean()) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } catch (Exception ex) {
+                    return false;
+                }
+            }, 3000, "metrics.supported = false for all backends");
+
+            LoadResult r = load("/api/info", 120, 4);
+            assertEquals(0, r.errors(), "errors under DWS without /metrics: " + r);
+
+            JsonObject snap = adminSnapshot();
+            assertEquals("DYNAMIC_WEIGHTED_SCORING", snap.get("algorithm").getAsString());
+            assertScores(snap);
+            assertEquals(3, snap.getAsJsonArray("backends").size());
+            for (JsonElement e : snap.getAsJsonArray("backends")) {
+                JsonObject b = e.getAsJsonObject();
+                JsonObject m = b.getAsJsonObject("metrics");
+                assertFalse(m.get("supported").getAsBoolean(), b.toString());
+                assertTrue(m.get("cpu").isJsonNull() && m.get("mem").isJsonNull(), b.toString());
+                List<String> stale = new ArrayList<>();
+                b.getAsJsonObject("score").getAsJsonArray("stale").forEach(x -> stale.add(x.getAsString()));
+                assertTrue(stale.contains("C") && stale.contains("M"), "score.stale: " + b);
+            }
+            // every backend took business traffic; the 404 back-off keeps /metrics polls to one per backend
+            int total = 0;
+            for (CountingBackend f : List.of(fa, fb, fc)) {
+                assertTrue(f.hits("/api/info") > 0, "business hits " + f.hits);
+                assertEquals(1, f.hits("/metrics"), "/metrics polls within the 30 s back-off: " + f.hits);
+                total += f.hits("/api/info");
+            }
+            assertEquals(120, total);
         }
     }
 }
