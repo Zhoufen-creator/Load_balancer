@@ -46,7 +46,7 @@ class V2IT {
     @BeforeEach
     void setUp() throws IOException {
         for (String id : List.of("A", "B", "C")) {
-            backends.put(id, new BackendApp(new BackendApp.Options(id, "127.0.0.1", 0, "#000000", 0, 0, null)).start());
+            backends.put(id, new BackendApp(new BackendApp.Options(id, "127.0.0.1", 0, "#000000", 0, 64, null)).start());
         }
     }
 
@@ -174,6 +174,184 @@ class V2IT {
     }
 
     // ------------------------------------------------------------------ scenarios
+
+    /** Minimal HTTP backend that answers 200 to everything and counts requests per path. */
+    static final class CountingBackend implements AutoCloseable {
+        final java.net.ServerSocket server;
+        final Map<String, java.util.concurrent.atomic.AtomicInteger> hits = new java.util.concurrent.ConcurrentHashMap<>();
+
+        CountingBackend() throws IOException {
+            server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+            Thread t = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try {
+                        java.net.Socket s = server.accept();
+                        Thread.ofVirtual().start(() -> serve(s));
+                    } catch (IOException e) {
+                        return;
+                    }
+                }
+            }, "counting-backend");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private void serve(java.net.Socket s) {
+            try (s) {
+                s.setSoTimeout(2000);
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(),
+                        java.nio.charset.StandardCharsets.ISO_8859_1));
+                String line = r.readLine();
+                if (line == null) {
+                    return;
+                }
+                String path = line.split(" ")[1];
+                hits.computeIfAbsent(path, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+                String body = path.equals("/metrics") ? "{\"cpu\":0.1,\"mem\":0.2,\"capacity\":8,\"inFlight\":0}" : "{\"status\":\"ok\"}";
+                byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                s.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length
+                        + "\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                s.getOutputStream().write(b);
+                s.getOutputStream().flush();
+            } catch (IOException e) {
+                // ignore
+            }
+        }
+
+        int hits(String path) {
+            java.util.concurrent.atomic.AtomicInteger n = hits.get(path);
+            return n == null ? 0 : n.get();
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+    }
+
+    LbConfig singleFakeConfig(CountingBackend fake) {
+        LbConfig c = baseConfig();
+        c.backends.clear();
+        c.backends.add(new LbConfig.BackendDef("F", "127.0.0.1", fake.server.getLocalPort(), 1));
+        return c;
+    }
+
+    JsonObject adminSnapshot() throws Exception {
+        java.net.http.HttpResponse<String> r = http.send(java.net.http.HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + lb.adminPort() + "/api/snapshot")).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, r.statusCode());
+        return Json.parseObject(r.body());
+    }
+
+    /** IT-26: real BackendApps expose /metrics; the LB polls them and puts the values in the snapshot, also under load. */
+    @Test
+    void it26_metricsInSnapshotAndFreshUnderLoad() throws Exception {
+        LbConfig cfg = baseConfig();
+        startLb(cfg);
+        Collector c = new Collector();
+        adminWs(c);
+        assertTrue(c.next("hello", 2000).getAsJsonObject("features").get("metrics").getAsBoolean());
+
+        // AC: within 3 s of startup every backend has cpu, mem, capacity and ageMs
+        waitUntil(() -> {
+            try {
+                JsonObject snap = adminSnapshot();
+                for (JsonElement e : snap.getAsJsonArray("backends")) {
+                    JsonObject m = e.getAsJsonObject().getAsJsonObject("metrics");
+                    for (String k : List.of("cpu", "mem", "capacity", "ageMs")) {
+                        if (m == null || m.get(k) == null || m.get(k).isJsonNull()) {
+                            return false;
+                        }
+                    }
+                }
+                return snap.getAsJsonArray("backends").size() == 3;
+            } catch (Exception ex) {
+                return false;
+            }
+        }, 3000, "metrics.cpu/mem/capacity/ageMs non-null for all backends");
+        JsonObject first = adminSnapshot().getAsJsonArray("backends").get(0).getAsJsonObject().getAsJsonObject("metrics");
+        assertTrue(first.get("supported").getAsBoolean());
+        assertEquals(64, first.get("capacity").getAsInt());
+        assertTrue(first.has("inFlight"));
+
+        // 16 concurrent clients for 5 s; every sample of every backend must be at most 2 s old
+        java.util.concurrent.atomic.AtomicBoolean run = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger();
+        List<Thread> workers = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            Thread w = Thread.ofVirtual().start(() -> {
+                while (run.get()) {
+                    try {
+                        java.net.http.HttpResponse<String> r = http.send(java.net.http.HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + lb.port() + "/")).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                        if (r.statusCode() == 200) {
+                            ok.incrementAndGet();
+                        }
+                    } catch (Exception e) {
+                        // counted by the assertion on ok below
+                    }
+                }
+            });
+            workers.add(w);
+        }
+        long end = System.currentTimeMillis() + 5000;
+        long maxAge = 0;
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(250);
+            for (JsonElement e : adminSnapshot().getAsJsonArray("backends")) {
+                JsonObject m = e.getAsJsonObject().getAsJsonObject("metrics");
+                assertFalse(m.get("ageMs").isJsonNull(), "ageMs null under load: " + m);
+                maxAge = Math.max(maxAge, m.get("ageMs").getAsLong());
+            }
+        }
+        run.set(false);
+        for (Thread w : workers) {
+            w.join(3000);
+        }
+        assertTrue(ok.get() > 100, "requests served under load: " + ok.get());
+        assertTrue(maxAge <= 2000, "max metrics.ageMs under load: " + maxAge);
+    }
+
+    /** metrics.enabled false: no /metrics request ever reaches the backend and hello.features.metrics is false. */
+    @Test
+    void metricsDisabledSendsNoMetricsRequests() throws Exception {
+        try (CountingBackend fake = new CountingBackend()) {
+            LbConfig cfg = singleFakeConfig(fake);
+            cfg.metrics.enabled = false;
+            cfg.metrics.intervalMs = 200;
+            cfg.metrics.timeoutMs = 100;
+            assertEquals(List.of(), ConfigValidator.validate(cfg));
+            lb = new LoadBalancer(cfg).start();
+            waitUntil(() -> lb.pool().eligible().size() == 1, 3000, "backend UP");
+
+            Collector c = new Collector();
+            adminWs(c);
+            assertFalse(c.next("hello", 2000).getAsJsonObject("features").get("metrics").getAsBoolean());
+
+            Thread.sleep(1500);
+            assertTrue(fake.hits("/health") > 0, "health checks still run");
+            assertEquals(0, fake.hits("/metrics"), "no /metrics request while metrics.enabled=false");
+            JsonObject m = adminSnapshot().getAsJsonArray("backends").get(0).getAsJsonObject().getAsJsonObject("metrics");
+            assertTrue(m.get("ageMs").isJsonNull(), m.toString());
+            assertTrue(m.get("cpu").isJsonNull(), m.toString());
+        }
+    }
+
+    /** After LoadBalancer.stop() no further /metrics requests reach the backend. */
+    @Test
+    void noMetricsRequestsAfterStop() throws Exception {
+        try (CountingBackend fake = new CountingBackend()) {
+            LbConfig cfg = singleFakeConfig(fake);
+            cfg.metrics.intervalMs = 200;
+            cfg.metrics.timeoutMs = 100;
+            lb = new LoadBalancer(cfg).start();
+            waitUntil(() -> fake.hits("/metrics") >= 3, 3000, "metrics polled repeatedly");
+            lb.stop(200);
+            int after = fake.hits("/metrics");
+            Thread.sleep(1000);
+            assertEquals(after, fake.hits("/metrics"), "/metrics requests after stop");
+        }
+    }
 
     /** IT-25: config and command with LEAST_CONNECTIONS are accepted; everything reported uses LEAST_ACTIVE_REQUESTS. */
     @Test

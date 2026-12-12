@@ -79,6 +79,7 @@ class Ext2IT {
         c.admin.port = 0;
         c.healthCheck.intervalMs = 200;
         c.healthCheck.timeoutMs = 100;
+        c.metrics.enabled = false; // these tests count backend connections; /metrics polling would add some
         c.logging.accessLog = false;
         for (String id : List.of("A", "B", "C")) {
             c.backends.add(new LbConfig.BackendDef(id, "127.0.0.1", backends.get(id).port(), 1));

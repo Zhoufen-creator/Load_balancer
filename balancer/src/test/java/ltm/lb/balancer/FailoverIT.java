@@ -147,6 +147,7 @@ class FailoverIT {
         c.algorithm = "ROUND_ROBIN";
         c.healthCheck.intervalMs = 200;
         c.healthCheck.timeoutMs = 100;
+        c.metrics.enabled = false; // these tests count backend connections; /metrics polling would add some
         if (mode == Mode.AFTER_ACCEPT) {
             // the fake cannot tell health probes from data requests without reading: keep it UP while it resets probes
             c.healthCheck.unhealthyThreshold = 1_000_000;
