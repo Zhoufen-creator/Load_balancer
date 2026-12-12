@@ -1,0 +1,98 @@
+# Demo stack: load balancer + 3 backends, one command.
+#   docker compose up -d --build        -> dashboard http://localhost:8081 ("Công cụ demo" button: load + faults)
+#                                          demo page of the backends http://localhost:8080
+#   scripts\docker-demo.ps1 help        -> load, slow down / break / kill a server, reset
+#   docker compose down                 -> stop everything
+#
+# The backends get fixed IPs (config/lb-docker.json points at them), so a killed container is just
+# "connection refused / unreachable" for the LB, exactly like a crashed server on a real network.
+
+x-backend: &backend
+  image: ltm-lb:latest
+  pull_policy: never        # built by the lb service
+  restart: "no"
+  networks: [lbnet]
+
+services:
+  lb:
+    build: .
+    image: ltm-lb:latest
+    container_name: ltm-lb
+    command: ["balancer.jar", "--config", "config/lb-docker.json"]
+    ports:
+      - "8080:8080"              # traffic + demo page
+      - "127.0.0.1:8081:18081"   # dashboard, through admin-proxy (see below)
+    networks:
+      lbnet:
+        ipv4_address: 172.30.80.10
+    depends_on: [backend-a, backend-b, backend-c]
+
+  # The admin plane (dashboard) only listens on 127.0.0.1 inside the LB container, as in the normal demo
+  # (a non-loopback admin needs a token). This sidecar shares the LB's network namespace and forwards
+  # :18081 -> 127.0.0.1:8081, so the dashboard is reachable from the host without a token.
+  admin-proxy:
+    image: alpine/socat:latest
+    container_name: ltm-admin-proxy
+    network_mode: "service:lb"
+    command: ["tcp-listen:18081,fork,reuseaddr", "tcp-connect:127.0.0.1:8081"]
+    depends_on: [lb]
+
+  backend-a:
+    <<: *backend
+    container_name: ltm-backend-a
+    command: ["backend.jar", "--id", "A", "--port", "9001", "--max-concurrent", "8"]
+    ports: ["127.0.0.1:9001:9001"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.80.11
+
+  backend-b:
+    <<: *backend
+    container_name: ltm-backend-b
+    command: ["backend.jar", "--id", "B", "--port", "9002", "--max-concurrent", "8"]
+    ports: ["127.0.0.1:9002:9002"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.80.12
+
+  backend-c:
+    <<: *backend
+    container_name: ltm-backend-c
+    command: ["backend.jar", "--id", "C", "--port", "9003", "--max-concurrent", "8"]
+    ports: ["127.0.0.1:9003:9003"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.80.13
+
+  # Demo console: API behind the dashboard's "Công cụ demo" drawer (traffic, slow/sick/kill a server)
+  # It kills and starts backend containers through the Docker socket, so it only listens on localhost.
+  console:
+    build: ./demo-console
+    image: ltm-lb-console:latest
+    container_name: ltm-console
+    environment:
+      LB_URL: http://lb:8080
+      ADMIN_URL: http://lb:18081
+      BACKENDS: A=172.30.80.11:9001=ltm-backend-a,B=172.30.80.12:9002=ltm-backend-b,C=172.30.80.13:9003=ltm-backend-c
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks: [lbnet]
+    depends_on: [lb, admin-proxy]
+
+  # Load generator, only when asked:  docker compose run --rm loadgen http --url http://lb:8080/api/info --requests 2000 --concurrency 16
+  loadgen:
+    image: ltm-lb:latest
+    pull_policy: never
+    entrypoint: ["java", "-jar", "/app/loadgen.jar"]
+    command: ["http", "--url", "http://lb:8080/api/info", "--requests", "2000", "--concurrency", "16"]
+    networks: [lbnet]
+    profiles: ["tools"]
+
+networks:
+  lbnet:
+    name: ltm-lbnet
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24

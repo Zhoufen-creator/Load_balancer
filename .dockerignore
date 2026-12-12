@@ -1,0 +1,12 @@
+.git
+.claude
+.harness
+.harness.empty
+.mvn
+**/target
+logs
+reports
+docs
+backend-py
+scripts
+*.md
