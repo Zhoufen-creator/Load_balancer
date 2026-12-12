@@ -1,0 +1,28 @@
+{
+  "listen":   { "host": "0.0.0.0", "port": 8080 },
+  "admin":    { "host": "127.0.0.1", "port": 8081, "token": null, "snapshotIntervalMs": 500 },
+  "algorithm": "ROUND_ROBIN",
+  "backends": [
+    { "id": "A", "host": "127.0.0.1", "port": 9001, "weight": 1 },
+    { "id": "B", "host": "127.0.0.1", "port": 9002, "weight": 1 },
+    { "id": "C", "host": "127.0.0.1", "port": 9003, "weight": 1 }
+  ],
+  "healthCheck": { "path": "/health", "intervalMs": 2000, "timeoutMs": 1000, "healthyThreshold": 2, "unhealthyThreshold": 2 },
+  "timeouts": { "clientHeaderMs": 10000, "clientIdleMs": 30000, "backendConnectMs": 2000, "backendReadMs": 5000, "tunnelIdleMs": 600000 },
+  "limits": { "maxHeaderBytes": 16384, "maxBodyBytes": 10485760, "maxRequestsPerConnection": 1000, "maxConnectionsPerIp": 100, "maxConnectionsTotal": 10000 },
+  "retry": { "maxAttempts": 3, "retryIdempotentOnEmptyResponse": true },
+  "rateLimit": { "enabled": true, "capacity": 10, "refillPerSecond": 5, "exemptLoopback": true },
+  "stickyCookie": { "enabled": false, "name": "LB_STICKY" },
+  "backendPool": { "enabled": true },
+  "metrics": { "enabled": true, "path": "/metrics", "intervalMs": 1000, "timeoutMs": 500, "ewmaAlpha": 0.3 },
+  "scoring": {
+    "weights": { "cpu": 0.35, "mem": 0.15, "load": 0.30, "latency": 0.20 },
+    "selection": "P2C",
+    "latencyRefMs": 200,
+    "defaultCapacity": 8,
+    "memGuard": 0.90,
+    "metricStaleMs": 3000,
+    "latencyStaleMs": 10000
+  },
+  "logging": { "dir": "logs", "level": "INFO", "accessLog": true }
+}
