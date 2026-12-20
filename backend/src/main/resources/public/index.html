@@ -13,6 +13,28 @@
 </header>
 
 <main>
+  <section class="card tasks" lang="vi">
+    <h2>Thử tác vụ qua Load Balancer</h2>
+    <form id="task-form">
+      <label>Tác vụ<select id="task">
+        <option value="image/resize">Resize ảnh</option><option value="prime">Đếm số nguyên tố</option>
+        <option value="sleep">Chờ xử lý</option><option value="info">Thông tin server</option>
+      </select></label>
+      <label id="mode-field">Mức tải<select id="mode">
+        <option value="light">Light</option><option selected value="medium">Medium</option><option value="heavy">Heavy</option>
+      </select></label>
+      <label id="target-field">Kích thước đích<select id="target">
+        <option value="256x256">256 × 256</option><option selected value="640x360">640 × 360</option>
+        <option value="1280x720">1280 × 720</option>
+      </select></label>
+      <button id="run-task">Xử lý ảnh</button>
+    </form>
+    <div id="previews">
+      <figure><img id="original" alt="Phong cảnh núi lúc hoàng hôn"><figcaption id="source-caption"></figcaption></figure>
+      <figure><img hidden id="resized" alt="Ảnh JPEG sau khi xử lý"><figcaption id="output-caption">Chọn Xử lý ảnh để so sánh</figcaption></figure>
+    </div>
+    <output id="task-result" role="status"></output>
+  </section>
   <section class="card">
     <h2>Live WebSocket</h2>
     <div class="live">

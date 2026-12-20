@@ -170,6 +170,7 @@
     if (document.activeElement !== q) q.value = s.algorithm;
     renderKpis(s);
     renderOverviewServers(s);
+    renderScores(s);
     renderDetailCards(s);
     renderSettings(s);
     redrawCharts();
@@ -285,6 +286,55 @@
     labels.forEach(function (l) { var d = el('div'); d.appendChild(el('div', 'k', l[1])); out[l[0]] = el('div', 'v', '–'); d.appendChild(out[l[0]]); box.appendChild(d); });
     parent.appendChild(box);
     return out;
+  }
+
+  var scoreRows = Object.create(null);
+  var components = ['C', 'M', 'A', 'R'];
+  function renderScores(s) {
+    var cfg = s.scoring;
+    $('dws-card').hidden = !cfg || !s.backends.length;
+    if (!cfg) return;
+    var w = cfg.exactWeights || cfg.weights;
+    var weights = [w.cpu, w.mem, w.load, w.latency];
+    $('dws-mode').textContent = s.algorithm !== 'DYNAMIC_WEIGHTED_SCORING'
+      ? 'Điểm tham khảo khi đang dùng ' + algName(s.algorithm)
+      : cfg.selection === 'P2C'
+        ? 'P2C · So sánh hai ứng viên ngẫu nhiên. Điểm thấp hơn được ưu tiên.'
+        : 'BEST · Ưu tiên điểm thấp nhất trong các server đủ điều kiện.';
+    sync($('dws-rows'), scoreRows, s.backends, function (b) {
+      var row = el('tr');
+      row.appendChild(el('th', null, b.id)).scope = 'row';
+      var total = row.appendChild(el('td', 'n score'));
+      var cells = components.map(function () {
+        var td = row.appendChild(el('td', 'n'));
+        return { td: td, value: td.appendChild(el('span')), weight: td.appendChild(el('small')) };
+      });
+      return { root: row, total: total, cells: cells, note: row.appendChild(el('td', 'muted')) };
+    }, function (row, b) {
+      var sc = b.score || {};
+      var notes = [];
+      if (b.status !== 'UP') notes.push(b.status);
+      if (b.draining) notes.push('Đang rút tải');
+      var effective = components.map(function (key, i) {
+        return isNum(sc[key]) && (sc.stale || []).indexOf(key) < 0 ? weights[i] : 0;
+      });
+      var sum = effective.reduce(function (a, v) { return a + v; }, 0);
+      // ScoreCalculator falls back to A when no fresh component has positive weight.
+      if (!sum && isNum(sc.A)) {
+        effective[2] = sum = 1;
+        notes.push('Dùng tải A dự phòng');
+      }
+      row.total.textContent = fmt(sc.S, 3);
+      row.cells.forEach(function (cell, i) {
+        var key = components[i];
+        var missing = !isNum(sc[key]);
+        var stale = (sc.stale || []).indexOf(key) >= 0;
+        cell.td.classList.toggle('omitted', missing || stale);
+        cell.value.textContent = missing ? 'Chưa đo' : stale ? 'Đã cũ' : fmt(sc[key], 3);
+        cell.weight.textContent = missing || stale ? 'Loại khỏi S' : fmt(100 * effective[i] / sum, 2) + '%';
+      });
+      row.note.textContent = notes.join(' · ') || '–';
+    });
   }
 
   function renderDetailCards(s) {
@@ -769,6 +819,10 @@
       .then(function () { if (demoOpen) demoTimer = setTimeout(demoPoll, 800); });
   }
   function demoAct(body, btn) {
+    if (['hit', 'load', 'burst'].includes(body.action)) {
+      body.task = $('d-task').value;
+      body.mode = $('d-mode').value;
+    }
     var key = JSON.stringify(body);
     if (demoBusy[key]) return Promise.resolve(null);
     demoBusy[key] = true;
@@ -789,7 +843,7 @@
         var c = el('span', 'seqchip' + (s.ok ? '' : ' fail'), s.ok ? s.by : '✕');
         if (s.by) c.style.setProperty('--c', colorOf(s.by));
         c.style.animationDelay = (i * 45) + 'ms';
-        c.title = s.ok ? 'Server ' + s.by + ' · ' + s.ms + ' ms' : 'Thất bại';
+        c.title = s.ok ? 'Server ' + s.by + ' · ' + s.task + ' · ' + s.ms + ' ms' : 'Thất bại';
         box.appendChild(c);
       });
     });
@@ -885,6 +939,12 @@
       var d = el('div'); d.appendChild(el('div', 'k', 'Độ trễ ' + p[0])); d.appendChild(el('div', 'v', fmtMs(p[1]))); pc.appendChild(d);
     });
     box.appendChild(pc);
+    if (b.taskP95) {
+      box.appendChild(el('div', 'small', b.task + ' · ' + b.mode + ' · P95'));
+      Object.entries(b.taskP95).forEach(function (entry) {
+        box.appendChild(el('div', 'small muted', entry[0] + ' · ' + fmtMs(entry[1])));
+      });
+    }
     var st = el('div', 'stack');
     st.title = 'Tỉ lệ request mỗi server nhận';
     Object.keys(b.share || {}).sort().forEach(function (id) {

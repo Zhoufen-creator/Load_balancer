@@ -67,6 +67,7 @@ public final class ExperimentRunner {
         final List<String> afterRun = new ArrayList<>();
         String out = "reports/experiments";
         int timeoutMs = 10000;
+        Workload workload;
 
         static Config parse(String[] args) {
             int from = args.length > 0 && "experiment".equals(args[0]) ? 1 : 0;
@@ -84,7 +85,7 @@ public final class ExperimentRunner {
                 switch (k) {
                     case "after-run" -> afterRuns.add(v);
                     case "url", "admin", "admin-token", "algorithms", "requests", "duration-s", "concurrency", "repeats", "warmup-requests", "pause-s",
-                            "scenario", "label", "weights", "selection", "midrun", "out", "timeout-ms" -> single.put(k, v);
+                            "scenario", "label", "weights", "selection", "midrun", "out", "timeout-ms", "task", "mode", "seed" -> single.put(k, v);
                     default -> throw new IllegalArgumentException("unknown option --" + k);
                 }
             }
@@ -92,6 +93,8 @@ public final class ExperimentRunner {
             c.url = need(single, "url");
             c.admin = need(single, "admin");
             checkUri(c.url, "--url", "http", "https");
+            c.workload = new Workload(URI.create(c.url), single.getOrDefault("task", "url"),
+                    single.getOrDefault("mode", "medium"), Long.parseLong(single.getOrDefault("seed", "42")));
             checkUri(c.admin, "--admin", "ws", "wss");
             c.adminToken = single.get("admin-token");
             c.algorithms = new ArrayList<>();
@@ -273,7 +276,7 @@ public final class ExperimentRunner {
 
     /** The summary of one measured run. */
     record RunResult(String algorithm, int repeat, String selection, Map<String, Double> weights, long requests, int concurrency, double durationS,
-            double throughput, double p50, double p95, double p99, long errors, Map<String, Double> share) {
+            double throughput, double p50, double p95, double p99, long errors, Map<String, Double> share, Map<String, Double> taskP95) {
     }
 
     private final Config cfg;
@@ -284,7 +287,6 @@ public final class ExperimentRunner {
     private final PrintStream err;
     private final List<RunResult> results = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
-    private final URI target;
 
     ExperimentRunner(Config cfg, AdminClient admin, HttpClient http, ExecutorService exec, PrintStream out, PrintStream err) {
         this.cfg = cfg;
@@ -293,7 +295,6 @@ public final class ExperimentRunner {
         this.exec = exec;
         this.out = out;
         this.err = err;
-        this.target = URI.create(cfg.url);
     }
 
     int execute() {
@@ -405,7 +406,7 @@ public final class ExperimentRunner {
         }
 
         if (cfg.warmupRequests > 0) {
-            LoadGen.runLoad(http, exec, target, cfg.warmupRequests, 0, cfg.concurrency, cfg.timeoutMs, false);
+            LoadGen.runLoad(http, exec, cfg.workload, cfg.warmupRequests, 0, cfg.concurrency, cfg.timeoutMs, false);
         }
 
         String tag = alg + " run " + repeat;
@@ -423,7 +424,7 @@ public final class ExperimentRunner {
                 post(cfg.midrunUrl, "midrun POST (" + tag + ")");
             });
         }
-        LoadGen.Phase phase = LoadGen.runLoad(http, exec, target, cfg.requests, cfg.durationS, cfg.concurrency, cfg.timeoutMs, false);
+        LoadGen.Phase phase = LoadGen.runLoad(http, exec, cfg.workload, cfg.requests, cfg.durationS, cfg.concurrency, cfg.timeoutMs, false);
         if (mid != null) {
             if (fired.get()) {
                 mid.join();
@@ -451,9 +452,14 @@ public final class ExperimentRunner {
         long servedTotal = st.servedBy.values().stream().mapToLong(LongAdder::sum).sum();
         Map<String, Double> share = new LinkedHashMap<>();
         new java.util.TreeMap<>(st.servedBy).forEach((k, v) -> share.put(k, (double) v.sum() / Math.max(1, servedTotal)));
+        Map<String, Double> taskP95 = new LinkedHashMap<>();
+        st.byTask.forEach((task, stats) -> {
+            var samples = stats.sortedLatencies();
+            if (!samples.isEmpty()) taskP95.put(task, ExperimentSummary.percentile(samples, 95));
+        });
         return new RunResult(alg, repeat, selection, weights, total, cfg.concurrency, phase.secs(), total / Math.max(phase.secs(), 1e-9),
                 ExperimentSummary.percentile(lat, 50), ExperimentSummary.percentile(lat, 95), ExperimentSummary.percentile(lat, 99), total - ok2xx,
-                share);
+                share, taskP95);
     }
 
     private void sendResult(RunResult r) {
@@ -545,6 +551,10 @@ public final class ExperimentRunner {
         Set<String> ids = shareIds();
         StringBuilder sb = new StringBuilder("scenario,label,algorithm,repeat,selection,weights,requests,concurrency,durationS,throughput,p50,p95,p99,errors");
         ids.forEach(id -> sb.append(",share_").append(cell(id)));
+        if (cfg.workload.type.equals("mixed")) {
+            sb.append(",mode,seed");
+            Workload.TASKS.forEach(t -> sb.append(",p95_").append(t));
+        }
         sb.append('\n');
         for (RunResult r : results) {
             sb.append(cell(cfg.scenario)).append(',').append(cell(cfg.label)).append(',').append(r.algorithm()).append(',').append(r.repeat()).append(',')
@@ -553,6 +563,13 @@ public final class ExperimentRunner {
                     .append(f(r.p50(), 3)).append(',').append(f(r.p95(), 3)).append(',').append(f(r.p99(), 3)).append(',').append(r.errors());
             for (String id : ids) {
                 sb.append(',').append(f(r.share().getOrDefault(id, 0.0), 4));
+            }
+            if (cfg.workload.type.equals("mixed")) {
+                sb.append(',').append(cfg.workload.mode).append(',').append(cfg.workload.seed);
+                for (String t : Workload.TASKS) {
+                    sb.append(',');
+                    if (r.taskP95().containsKey(t)) sb.append(f(r.taskP95().get(t), 3));
+                }
             }
             sb.append('\n');
         }
@@ -586,6 +603,8 @@ public final class ExperimentRunner {
         sb.append("# Experiment ").append(cfg.scenario).append(" / ").append(cfg.label).append("\n\n");
         sb.append("- Started: ").append(stamp).append('\n');
         sb.append("- Target: ").append(cfg.url).append('\n');
+        if (!cfg.workload.type.equals("url")) sb.append("- Task: ").append(cfg.workload.type)
+                .append(", mode=").append(cfg.workload.mode).append(", seed=").append(cfg.workload.seed).append('\n');
         sb.append("- Load: concurrency ").append(cfg.concurrency).append(", ")
                 .append(cfg.durationS > 0 ? cfg.durationS + " s per run" : cfg.requests + " requests per run").append(", warm-up ")
                 .append(cfg.warmupRequests).append(" requests, ").append(cfg.repeats).append(" repeat(s), pause ").append(cfg.pauseS).append(" s\n");

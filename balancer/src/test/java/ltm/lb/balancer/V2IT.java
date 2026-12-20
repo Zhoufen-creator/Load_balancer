@@ -484,6 +484,7 @@ class V2IT {
         JsonObject snap = c.next("snapshot", 3000);
         JsonObject sc = snap.getAsJsonObject("scoring");
         assertEquals(r, sc.getAsJsonObject("weights"));
+        assertEquals(1.0 / 3, sc.getAsJsonObject("exactWeights").get("cpu").getAsDouble(), 1e-12);
         assertEquals("BEST", sc.get("selection").getAsString());
         assertEquals(200.0, sc.get("latencyRefMs").getAsDouble(), 1e-9);
         assertEquals(8.0, sc.get("defaultCapacity").getAsDouble(), 1e-9);

@@ -1,0 +1,156 @@
+Task=prime mode=light seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=230 (+230) failed=0 A=76 B=76 C=78
+t=2s requests=482 (+252) failed=0 A=159 B=159 C=164
+t=3s requests=751 (+269) failed=0 A=247 B=249 C=255
+t=4s requests=1016 (+265) failed=0 A=336 B=336 C=344
+t=5s requests=1289 (+273) failed=0 A=423 B=427 C=439
+t=6s requests=1548 (+259) failed=0 A=512 B=514 C=522
+t=7s requests=1805 (+257) failed=0 A=594 B=602 C=609
+Processing server ms: p50=28.333 p95=34.149 n=2038
+Requests: 2038  ok: 2038  failed: 0  duration: 8.03 s  throughput: 253.9 req/s
+Status:     200=2038
+Served by:  A=671 (32.9%) B=681 (33.4%) C=686 (33.7%)
+Latency ms: p50=31.2  p95=37.6  p99=43.4  max=123.7
+
+Task=resize mode=light seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=532 (+532) failed=0 A=175 B=182 C=177
+t=2s requests=1261 (+729) failed=0 A=409 B=429 C=423
+t=3s requests=1963 (+702) failed=0 A=631 B=673 C=659
+t=4s requests=2696 (+733) failed=0 A=895 B=913 C=888
+t=5s requests=3355 (+659) failed=0 A=1126 B=1108 C=1121
+t=6s requests=4029 (+674) failed=0 A=1346 B=1333 C=1350
+t=7s requests=4752 (+723) failed=0 A=1597 B=1562 C=1593
+Processing server ms: p50=7.912 p95=12.663 n=5412
+Requests: 5412  ok: 5412  failed: 0  duration: 8.01 s  throughput: 675.6 req/s
+Status:     200=5412
+Served by:  A=1841 (34.0%) B=1761 (32.5%) C=1810 (33.4%)
+Latency ms: p50=11.0  p95=16.9  p99=22.4  max=113.2
+
+Task=mixed mode=light seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=476 (+476) failed=0 A=150 B=186 C=140
+t=2s requests=1061 (+585) failed=0 A=346 B=402 C=313
+t=3s requests=1647 (+586) failed=0 A=536 B=606 C=505
+t=4s requests=2242 (+595) failed=0 A=748 B=809 C=685
+t=5s requests=2753 (+511) failed=0 A=919 B=997 C=837
+t=6s requests=3275 (+522) failed=0 A=1103 B=1182 C=990
+t=7s requests=3790 (+515) failed=0 A=1282 B=1353 C=1155
+Processing prime ms: p50=27.513 p95=36.631 n=1300
+Processing resize ms: p50=7.161 p95=11.054 n=867
+Processing sleep ms: p50=20.314 p95=20.475 n=434
+info requests=1735 failed=0 p95=3.72 ms
+prime requests=1300 failed=0 p95=39.93 ms
+resize requests=867 failed=0 p95=14.40 ms
+sleep requests=434 failed=0 p95=24.31 ms
+Requests: 4336  ok: 4336  failed: 0  duration: 8.02 s  throughput: 540.5 req/s
+Status:     200=4336
+Served by:  A=1467 (33.8%) B=1537 (35.4%) C=1332 (30.7%)
+Latency ms: p50=9.7  p95=34.8  p99=42.7  max=114.9
+
+Task=prime mode=medium seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=49 (+49) failed=0 A=16 B=17 C=16
+t=2s requests=108 (+59) failed=0 A=37 B=38 C=33
+t=3s requests=167 (+59) failed=0 A=56 B=60 C=51
+t=4s requests=227 (+60) failed=0 A=76 B=81 C=70
+t=5s requests=286 (+59) failed=0 A=97 B=102 C=87
+t=6s requests=343 (+57) failed=0 A=112 B=124 C=107
+t=7s requests=403 (+60) failed=0 A=133 B=144 C=126
+t=8s requests=455 (+52) failed=0 A=150 B=162 C=143
+Processing server ms: p50=136.046 p95=154.906 n=461
+Requests: 461  ok: 461  failed: 0  duration: 8.11 s  throughput: 56.9 req/s
+Status:     200=461
+Served by:  A=152 (33.0%) B=164 (35.6%) C=145 (31.5%)
+Latency ms: p50=140.2  p95=162.8  p99=200.8  max=215.2
+
+Task=resize mode=medium seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=112 (+112) failed=0 A=36 B=36 C=40
+t=2s requests=271 (+159) failed=0 A=93 B=89 C=89
+t=3s requests=432 (+161) failed=0 A=146 B=146 C=140
+t=4s requests=574 (+142) failed=0 A=197 B=191 C=186
+t=5s requests=739 (+165) failed=0 A=257 B=245 C=237
+t=6s requests=885 (+146) failed=0 A=312 B=288 C=285
+t=7s requests=1040 (+155) failed=0 A=364 B=341 C=335
+Processing server ms: p50=46.773 p95=63.139 n=1180
+Requests: 1180  ok: 1180  failed: 0  duration: 8.02 s  throughput: 147.1 req/s
+Status:     200=1180
+Served by:  A=411 (34.8%) B=386 (32.7%) C=383 (32.5%)
+Latency ms: p50=51.2  p95=70.6  p99=89.3  max=263.1
+
+Task=mixed mode=medium seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=108 (+108) failed=0 A=30 B=40 C=38
+t=2s requests=246 (+138) failed=0 A=77 B=81 C=88
+t=3s requests=379 (+133) failed=0 A=119 B=125 C=135
+t=4s requests=508 (+129) failed=0 A=162 B=176 C=170
+t=5s requests=652 (+144) failed=0 A=215 B=225 C=212
+t=6s requests=788 (+136) failed=0 A=254 B=277 C=257
+t=7s requests=928 (+140) failed=0 A=296 B=325 C=307
+t=8s requests=1059 (+131) failed=0 A=343 B=365 C=351
+Processing prime ms: p50=126.405 p95=149.498 n=319
+Processing resize ms: p50=38.294 p95=50.033 n=213
+Processing sleep ms: p50=100.349 p95=100.649 n=106
+info requests=424 failed=0 p95=4.53 ms
+prime requests=319 failed=0 p95=155.73 ms
+resize requests=213 failed=0 p95=55.22 ms
+sleep requests=106 failed=0 p95=105.30 ms
+Requests: 1062  ok: 1062  failed: 0  duration: 8.12 s  throughput: 130.8 req/s
+Status:     200=1062
+Served by:  A=344 (32.4%) B=366 (34.5%) C=352 (33.1%)
+Latency ms: p50=42.1  p95=144.5  p99=160.3  max=278.2
+
+Task=prime mode=heavy seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=8 (+8) failed=0 A=3 B=3 C=2
+t=2s requests=24 (+16) failed=0 A=8 B=9 C=7
+t=3s requests=40 (+16) failed=0 A=13 B=14 C=13
+t=4s requests=56 (+16) failed=0 A=17 B=21 C=18
+t=5s requests=72 (+16) failed=0 A=21 B=27 C=24
+t=6s requests=88 (+16) failed=0 A=26 B=32 C=30
+t=7s requests=104 (+16) failed=0 A=31 B=38 C=35
+t=8s requests=120 (+16) failed=0 A=34 B=45 C=41
+Processing server ms: p50=504.660 p95=574.674 n=127
+Requests: 127  ok: 127  failed: 0  duration: 8.49 s  throughput: 15.0 req/s
+Status:     200=127
+Served by:  A=37 (29.1%) B=48 (37.8%) C=42 (33.1%)
+Latency ms: p50=512.4  p95=714.2  p99=736.0  max=746.8
+
+Task=resize mode=heavy seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=47 (+47) failed=0 A=18 B=14 C=15
+t=2s requests=119 (+72) failed=0 A=43 B=37 C=39
+t=3s requests=190 (+71) failed=0 A=67 B=61 C=62
+t=4s requests=261 (+71) failed=0 A=90 B=84 C=87
+t=5s requests=327 (+66) failed=0 A=112 B=106 C=109
+t=6s requests=396 (+69) failed=0 A=136 B=128 C=132
+t=7s requests=460 (+64) failed=0 A=156 B=153 C=152
+Processing server ms: p50=111.760 p95=133.971 n=532
+Requests: 532  ok: 532  failed: 0  duration: 8.08 s  throughput: 65.8 req/s
+Status:     200=532
+Served by:  A=179 (33.6%) B=178 (33.5%) C=175 (32.9%)
+Latency ms: p50=117.2  p95=143.5  p99=302.3  max=302.9
+
+Task=mixed mode=heavy seed=42
+Running 8 s with concurrency 8 against http://127.0.0.1:18880
+t=1s requests=31 (+31) failed=0 A=17 B=8 C=6
+t=2s requests=72 (+41) failed=0 A=29 B=24 C=19
+t=3s requests=118 (+46) failed=0 A=47 B=41 C=30
+t=4s requests=158 (+40) failed=0 A=60 B=53 C=45
+t=5s requests=197 (+39) failed=0 A=73 B=65 C=59
+t=6s requests=242 (+45) failed=0 A=82 B=81 C=79
+t=7s requests=287 (+45) failed=0 A=94 B=97 C=96
+t=8s requests=325 (+38) failed=0 A=109 B=113 C=103
+Processing prime ms: p50=413.093 p95=473.123 n=99
+Processing resize ms: p50=83.983 p95=102.520 n=66
+Processing sleep ms: p50=500.346 p95=500.737 n=34
+info requests=132 failed=0 p95=5.34 ms
+prime requests=99 failed=0 p95=492.10 ms
+resize requests=66 failed=0 p95=110.77 ms
+sleep requests=34 failed=0 p95=508.38 ms
+Requests: 331  ok: 331  failed: 0  duration: 8.48 s  throughput: 39.1 req/s
+Status:     200=331
+Served by:  A=112 (33.8%) B=113 (34.1%) C=106 (32.0%)
+Latency ms: p50=88.4  p95=504.4  p99=579.9  max=665.6

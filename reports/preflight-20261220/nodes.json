@@ -1,0 +1,41 @@
+[
+  {
+    "id": "A",
+    "ts": "2026-12-20T07:32:45.040Z",
+    "cpu": 0.011111111111111112,
+    "cpuCores": 2,
+    "memUsedBytes": 26613088,
+    "memMaxBytes": 648740864,
+    "mem": 0.04102267866388019,
+    "inFlight": 0,
+    "capacity": 8,
+    "requestCount": 19,
+    "uptimeSec": 30
+  },
+  {
+    "id": "B",
+    "ts": "2026-12-20T07:32:45.043Z",
+    "cpu": 0.03333333333333333,
+    "cpuCores": 1,
+    "memUsedBytes": 6208264,
+    "memMaxBytes": 486539264,
+    "mem": 0.012760047254891231,
+    "inFlight": 0,
+    "capacity": 8,
+    "requestCount": 19,
+    "uptimeSec": 30
+  },
+  {
+    "id": "C",
+    "ts": "2026-12-20T07:32:45.058Z",
+    "cpu": 0.0,
+    "cpuCores": 1,
+    "memUsedBytes": 21969240,
+    "memMaxBytes": 324403200,
+    "mem": 0.06772202000473485,
+    "inFlight": 0,
+    "capacity": 8,
+    "requestCount": 19,
+    "uptimeSec": 30
+  }
+]

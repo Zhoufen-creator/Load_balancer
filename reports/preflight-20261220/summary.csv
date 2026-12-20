@@ -1,0 +1,4 @@
+task,concurrency,requests,failed,p95_ms,peak_cpu_pct,peak_score_C,peak_heap_mib,peak_heap_pct,peak_score_M,down_seen,stale_seen,gc_pauses,full_gc,gc_total_ms,gc_max_ms,gc_before_max_mib
+prime,2,25,0,1588.7,100.0,0.301,23.188,7.495,0.068,True,True,1,0,4.237,4.237,23
+resize,8,204,0,1512.8,100.0,0.346,118.19,38.203,0.078,True,True,359,60,3677.743,127.095,136
+resize,16,249,0,2316.7,100.0,0.349,75.553,24.421,0.128,True,True,547,61,2434.463,81.046,120

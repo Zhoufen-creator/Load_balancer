@@ -44,6 +44,9 @@ public final class SnapshotBuilder {
     private static Map<String, Object> scoringOf(ScoringSettings s) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("weights", CommandHandler.weightsOf(s));
+        // The public settings summary rounds to three decimals. A tiny positive weight
+        // can become the only usable weight after stale components are excluded.
+        m.put("exactWeights", Map.of("cpu", s.wCpu(), "mem", s.wMem(), "load", s.wLoad(), "latency", s.wLatency()));
         m.put("selection", s.selection().name());
         m.put("latencyRefMs", s.latencyRefMs());
         m.put("defaultCapacity", s.defaultCapacity());

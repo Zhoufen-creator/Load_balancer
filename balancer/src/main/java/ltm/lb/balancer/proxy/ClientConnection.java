@@ -176,20 +176,11 @@ public final class ClientConnection implements Runnable {
         // FR-35: only body-less, non-upgrade requests may run on (and return) a pooled keep-alive backend socket
         BackendConnectionPool conns = ctx.backendConnections;
         boolean poolable = conns != null && !bodyPending && !websocket;
+        String pinnedId = ctx.stickyEnabled ? StickySessions.findCookie(head.headers().getAll("Cookie"), ctx.stickyName) : null;
 
         attempt:
         while (true) {
-            // sticky cookie (FR-32): a cookie pinning to an eligible, not-yet-excluded backend wins over the strategy
-            Optional<Backend> sel = ctx.stickyEnabled
-                    ? StickySessions.pinned(head.headers().getAll("Cookie"), ctx.stickyName, pool.eligible(), excluded)
-                    : Optional.empty();
-            String setCookie = null;
-            if (sel.isEmpty()) {
-                sel = pool.select(rc, excluded);
-                if (ctx.stickyEnabled && sel.isPresent()) {
-                    setCookie = StickySessions.setCookieValue(ctx.stickyName, sel.get().id());
-                }
-            }
+            var sel = pool.selectAndReserve(rc, excluded, pinnedId, ctx.metrics);
             if (sel.isEmpty()) {
                 if (attempts == 0) {
                     finishLocal(head, rid, 503, startNanos);
@@ -198,13 +189,14 @@ public final class ClientConnection implements Runnable {
                 finishLocal(head, rid, 502, startNanos);
                 return errorKeepAlive(head, bodyPending, 502, "all " + attempts + " attempts to reach a backend failed", rid);
             }
-            Backend b = sel.get();
+            var reservation = sel.get();
+            Backend b = reservation.backend();
             attempts++;
-            b.activeRequests().incrementAndGet();
-            ctx.metrics.activeRequests.incrementAndGet();
             Socket bs = null;
             boolean release = false;
             try {
+                String setCookie = ctx.stickyEnabled && !b.id().equals(pinnedId)
+                        ? StickySessions.setCookieValue(ctx.stickyName, b.id()) : null;
                 boolean staleRetryUsed = false;
                 while (true) {
                     // 1. reuse an idle pooled socket, else connect. After a stale pooled socket, the one free retry
@@ -236,7 +228,7 @@ public final class ClientConnection implements Runnable {
                             return errorKeepAlive(head, bodyPending, 502, "could not connect to backend " + b.id() + ": " + e.getMessage(), rid);
                         }
                     }
-                    ExchangeOutcome oc = exchange(head, reqFraming, rid, b, bs, websocket,
+                    ExchangeOutcome oc = exchange(head, reqFraming, rid, reservation, bs, websocket,
                             idempotent && !emptyRetryUsed && cfg.retry.retryIdempotentOnEmptyResponse, continueSent, startNanos, attempts,
                             setCookie, pooled, poolable);
                     continueSent = oc.continueSent;
@@ -258,13 +250,13 @@ public final class ClientConnection implements Runnable {
                 }
             } finally {
                 // release (only after the whole response reached the client) before the request stops counting as active
-                if (release && !ctx.shuttingDown()) {
-                    conns.release(b.id(), bs);
-                } else {
-                    IoUtil.closeQuietly(bs);
+                try (reservation) {
+                    if (release && !ctx.shuttingDown()) {
+                        conns.release(b.id(), bs);
+                    } else {
+                        IoUtil.closeQuietly(bs);
+                    }
                 }
-                b.activeRequests().decrementAndGet();
-                ctx.metrics.activeRequests.decrementAndGet();
             }
         }
     }
@@ -287,9 +279,10 @@ public final class ClientConnection implements Runnable {
      * @param pooled   {@code bs} came from the pool: a failure before the first response byte is reported as stale
      * @param poolable the request may keep {@code bs} alive ({@code Connection: keep-alive}) and release it afterwards
      */
-    private ExchangeOutcome exchange(HttpRequestHead head, BodyFraming reqFraming, String rid, Backend b, Socket bs, boolean websocket,
+    private ExchangeOutcome exchange(HttpRequestHead head, BodyFraming reqFraming, String rid, BackendPool.SelectionResult reservation, Socket bs, boolean websocket,
                                      boolean mayRetryEmpty, boolean continueSent, long startNanos, int attempts, String setCookie,
                                      boolean pooled, boolean poolable) throws IOException {
+        Backend b = reservation.backend();
         InputStream bin = new SocketBufferedInputStream(bs.getInputStream(), 16 * 1024);
         // tracked so a failed write to the backend can be told apart from the client failing to send its body
         TrackingOutputStream bout = new TrackingOutputStream(new BufferedOutputStream(bs.getOutputStream(), 16 * 1024));
@@ -406,14 +399,8 @@ public final class ClientConnection implements Runnable {
             out.write(rawHead);
             out.flush();
             finishLocal(head, rid, 101, startNanos, b, attempts);
-            b.activeRequests().decrementAndGet();
-            ctx.metrics.activeRequests.decrementAndGet();
-            try {
-                new TunnelRelay(rid, socket, in, out, bs, bin, bout, b, ctx.metrics, ctx.accessLog, cfg.timeouts.tunnelIdleMs).run();
-            } finally {
-                b.activeRequests().incrementAndGet(); // balanced by the caller's finally
-                ctx.metrics.activeRequests.incrementAndGet();
-            }
+            reservation.upgradeToTunnel();
+            new TunnelRelay(rid, socket, in, out, bs, bin, bout, b, ctx.accessLog, cfg.timeouts.tunnelIdleMs).run();
             return new ExchangeOutcome(false, false, continueSent);
         }
 

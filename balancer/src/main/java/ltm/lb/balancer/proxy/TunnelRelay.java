@@ -12,7 +12,6 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.metrics.AccessLog;
-import ltm.lb.balancer.metrics.Metrics;
 import ltm.lb.common.util.IoUtil;
 
 /** Opaque bidirectional byte tunnel after a WebSocket 101 (ARCHITECTURE §6). */
@@ -27,7 +26,6 @@ public final class TunnelRelay implements Closeable {
     private final InputStream backendIn;
     private final OutputStream backendOut;
     private final Backend backend;
-    private final Metrics metrics;
     private final AccessLog accessLog;
     private final long idleNanos;
     private final AtomicLong lastActivity = new AtomicLong(System.nanoTime());
@@ -37,7 +35,7 @@ public final class TunnelRelay implements Closeable {
     private volatile String reason = "unknown";
 
     public TunnelRelay(String rid, Socket client, InputStream clientIn, OutputStream clientOut, Socket backendSocket, InputStream backendIn,
-                       OutputStream backendOut, Backend backend, Metrics metrics, AccessLog accessLog, long idleMs) {
+                       OutputStream backendOut, Backend backend, AccessLog accessLog, long idleMs) {
         this.rid = rid;
         this.client = client;
         this.clientIn = clientIn;
@@ -46,7 +44,6 @@ public final class TunnelRelay implements Closeable {
         this.backendIn = backendIn;
         this.backendOut = backendOut;
         this.backend = backend;
-        this.metrics = metrics;
         this.accessLog = accessLog;
         this.idleNanos = idleMs * 1_000_000L;
     }
@@ -54,8 +51,6 @@ public final class TunnelRelay implements Closeable {
     /** Runs the backend→client pump on the calling thread; returns when the tunnel is closed. */
     public void run() {
         long start = System.nanoTime();
-        backend.activeTunnels().incrementAndGet();
-        metrics.activeTunnels.incrementAndGet();
         backend.registerTunnel(this);
         try {
             int soTimeout = (int) Math.max(1, Math.min(idleNanos / 1_000_000L, 30_000L));
@@ -68,8 +63,6 @@ public final class TunnelRelay implements Closeable {
             close("setup failed: " + e.getMessage());
         } finally {
             close(reason);
-            backend.activeTunnels().decrementAndGet();
-            metrics.activeTunnels.decrementAndGet();
             backend.unregisterTunnel(this);
             accessLog.tunnel(rid, backend.id(), (System.nanoTime() - start) / 1_000_000L, up.get(), down.get(), reason);
         }

@@ -79,7 +79,10 @@ public final class LoadGen {
         try {
             Args a = Args.parse(argv, 1);
             switch (argv[0]) {
-                case "http" -> http(a);
+                case "http", "mixed" -> {
+                    if ("mixed".equals(argv[0])) a.values.put("task", "mixed");
+                    http(a);
+                }
                 case "ws" -> ws(a);
                 case "flood" -> flood(a);
                 default -> {
@@ -98,6 +101,8 @@ public final class LoadGen {
     private static void usage() {
         System.err.println("""
                 usage:
+                  loadgen mixed --url http://127.0.0.1:18880 --requests 1000 --concurrency 8 [--mode medium] [--seed 42]
+                  http and experiment also accept --task info|prime|resize|sleep|mixed --mode light|medium|heavy --seed 42
                   loadgen http  --url http://127.0.0.1:8080/api/info --requests 1000 --concurrency 50 [--duration-s N] [--timeout-ms 10000]
                   loadgen ws    --url ws://127.0.0.1:8080/ws/live --clients 30 [--duration-s 0]
                   loadgen flood --url http://127.0.0.1:8080/api/info --rps 50 --duration-s 10
@@ -128,7 +133,8 @@ public final class LoadGen {
         if (concurrency < 1 || requests < 1 || durationS < 0 || timeoutMs < 1) {
             throw new IllegalArgumentException("numbers must be positive");
         }
-        URI uri = URI.create(url);
+        Workload workload = new Workload(URI.create(url), a.get("task", "url"), a.get("mode", "medium"), Long.parseLong(a.get("seed", "42")));
+        if (!workload.type.equals("url")) System.out.printf("Task=%s mode=%s seed=%d%n", workload.type, workload.mode, workload.seed);
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
         HttpClient client = httpClient(timeoutMs, exec);
         if (durationS > 0) {
@@ -136,7 +142,7 @@ public final class LoadGen {
         } else {
             System.out.printf("Sending %d requests with concurrency %d to %s%n", requests, concurrency, url);
         }
-        Phase phase = runLoad(client, exec, uri, requests, durationS, concurrency, timeoutMs, durationS > 0);
+        Phase phase = runLoad(client, exec, workload, requests, durationS, concurrency, timeoutMs, durationS > 0);
         phase.stats().printReport(phase.secs());
         exec.shutdownNow();
     }
@@ -150,7 +156,7 @@ public final class LoadGen {
      * requests until {@code requests} have been started, or until {@code durationS} seconds have passed when
      * {@code durationS > 0}. The caller owns (and shuts down) the executor.
      */
-    static Phase runLoad(HttpClient client, ExecutorService exec, URI uri, int requests, int durationS, int concurrency, int timeoutMs,
+    static Phase runLoad(HttpClient client, ExecutorService exec, Workload workload, int requests, int durationS, int concurrency, int timeoutMs,
             boolean progressLines) {
         Stats stats = new Stats();
         AtomicInteger next = new AtomicInteger();
@@ -178,21 +184,26 @@ public final class LoadGen {
             exec.submit(() -> {
                 try {
                     while (true) {
-                        if (durationS > 0) {
-                            if (System.nanoTime() >= endAt) {
-                                break;
-                            }
-                        } else if (next.getAndIncrement() >= requests) {
+                        int index = next.getAndIncrement();
+                        if (durationS > 0 ? System.nanoTime() >= endAt : index >= requests) {
                             break;
                         }
-                        HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofMillis(timeoutMs)).GET().build();
+                        var target = workload.at(index);
+                        Stats part = workload.type.equals("mixed") ? stats.byTask.computeIfAbsent(target.task(), k -> new Stats()) : null;
+                        HttpRequest req = HttpRequest.newBuilder(target.uri()).timeout(Duration.ofMillis(timeoutMs)).GET().build();
                         long t0 = System.nanoTime();
                         try {
                             HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
                             double ms = (System.nanoTime() - t0) / 1e6;
-                            stats.record(resp.statusCode(), resp.headers().firstValue("X-Served-By").orElse("?"), ms);
+                            String by = resp.headers().firstValue("X-Served-By").orElse("?");
+                            stats.record(resp.statusCode(), by, ms);
+                            if (part != null) part.record(resp.statusCode(), by, ms);
+                            if (!workload.type.equals("url")) {
+                                resp.headers().firstValue("X-Processing-Time-Ms").ifPresent((part == null ? stats : part)::processing);
+                            }
                         } catch (Exception e) {
                             stats.error(e);
+                            if (part != null) part.error(e);
                         }
                     }
                 } finally {
@@ -214,16 +225,34 @@ public final class LoadGen {
 
     /** Thread-safe request statistics. */
     static final class Stats {
+        final Map<String, Stats> byTask = new ConcurrentHashMap<>();
         final LongAdder ok = new LongAdder();
         final LongAdder failed = new LongAdder();
         final Map<Integer, LongAdder> status = new ConcurrentHashMap<>();
         final Map<String, LongAdder> servedBy = new ConcurrentHashMap<>();
         final Map<String, LongAdder> errors = new ConcurrentHashMap<>();
         final List<Double> latencies = new ArrayList<>();
+        final List<Double> processingMs = new ArrayList<>();
+
+        synchronized void processing(String value) {
+            try {
+                double ms = Double.parseDouble(value);
+                if (Double.isFinite(ms) && ms >= 0) processingMs.add(ms);
+            } catch (NumberFormatException ignored) {
+                // Optional server timing must never turn a completed request into a second result.
+            }
+        }
+
+        void printProcessing(String task) {
+            if (processingMs.isEmpty()) return;
+            processingMs.sort(Double::compare);
+            System.out.printf(java.util.Locale.ROOT, "Processing %s ms: p50=%.3f p95=%.3f n=%d%n",
+                    task, pct(processingMs, 50), pct(processingMs, 95), processingMs.size());
+        }
 
         void record(int code, String by, double ms) {
             status.computeIfAbsent(code, k -> new LongAdder()).increment();
-            if (code >= 500) {
+            if (code >= 400) {
                 failed.increment();
             } else {
                 ok.increment();
@@ -253,6 +282,10 @@ public final class LoadGen {
         }
 
         void printReport(double secs) {
+            printProcessing("server");
+            new TreeMap<>(byTask).forEach((task, part) -> part.printProcessing(task));
+            new TreeMap<>(byTask).forEach((task, part) -> System.out.printf(
+                    "%s requests=%d failed=%d p95=%.2f ms%n", task, part.total(), part.failed.sum(), pct(part.sortedLatencies(), 95)));
             long total = total();
             System.out.printf("Requests: %d  ok: %d  failed: %d  duration: %.2f s  throughput: %.1f req/s%n", total, ok.sum(), failed.sum(), secs,
                     total / Math.max(secs, 1e-9));

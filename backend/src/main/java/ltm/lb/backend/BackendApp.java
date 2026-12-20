@@ -58,6 +58,10 @@ public final class BackendApp {
         server.route("GET", "/health", this::health);
         server.route("GET", "/metrics", metrics::handle);
         server.route("GET", "/api/info", r -> work(r, this::info));
+        Workloads tasks = new Workloads(opts.id());
+        server.route("GET", "/api/prime", r -> work(r, tasks::prime));
+        server.route("GET", "/api/sleep", r -> work(r, tasks::sleep));
+        server.route("GET", "/api/image/resize", r -> work(r, tasks::image));
         server.route("GET", "/api/headers", r -> work(r, this::headers));
         server.route("GET", "/slow", this::slow);
         server.route("POST", "/echo", r -> work(r, this::echo));
@@ -364,6 +368,7 @@ public final class BackendApp {
             return;
         }
         BackendApp app = new BackendApp(o);
+        Workloads.warmupImages();
         try {
             app.start();
         } catch (IOException e) {

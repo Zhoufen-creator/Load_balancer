@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
+import ltm.lb.balancer.metrics.Metrics;
 import ltm.lb.balancer.strategy.LoadBalancingStrategy;
 
 /** Named list of backends plus the active strategy. Backends can be added/removed at runtime (Ext 2, FR-31). */
@@ -68,6 +69,10 @@ public final class BackendPool {
     }
 
     public Optional<Backend> select(RequestContext ctx, Collection<Backend> excluded) {
+        return choose(ctx, excluded, null);
+    }
+
+    private Optional<Backend> choose(RequestContext ctx, Collection<Backend> excluded, String pinnedId) {
         List<Backend> c = eligible();
         if (excluded != null && !excluded.isEmpty()) {
             c.removeAll(excluded);
@@ -75,7 +80,60 @@ public final class BackendPool {
         if (c.isEmpty()) {
             return Optional.empty();
         }
-        return strategy.get().select(c, ctx);
+        var pinned = StickySessions.pinnedById(pinnedId, c, null);
+        return pinned.isPresent() ? pinned : strategy.get().select(c, ctx);
+    }
+
+    /** One reservation per backend attempt. Socket work and cookie parsing stay outside the pool lock. */
+    public synchronized Optional<SelectionResult> selectAndReserve(RequestContext ctx, Collection<Backend> excluded,
+                                                                  String pinnedId, Metrics metrics) {
+        return choose(ctx, excluded, pinnedId).map(b -> new SelectionResult(b, metrics));
+    }
+
+    /** Owned by the request thread, including during a synchronous WebSocket relay. */
+    public final class SelectionResult implements AutoCloseable {
+        private final Backend backend;
+        private final Metrics metrics;
+        private boolean tunnel;
+        private boolean closed;
+
+        private SelectionResult(Backend backend, Metrics metrics) {
+            this.backend = backend;
+            this.metrics = metrics;
+            backend.activeRequests().incrementAndGet();
+            metrics.activeRequests.incrementAndGet();
+        }
+
+        public Backend backend() {
+            return backend;
+        }
+
+        public void upgradeToTunnel() {
+            synchronized (BackendPool.this) {
+                if (closed || tunnel) throw new IllegalStateException("No active HTTP reservation");
+                // Publish the tunnel first so removeIdle never sees an idle backend during handoff.
+                backend.activeTunnels().incrementAndGet();
+                metrics.activeTunnels.incrementAndGet();
+                backend.activeRequests().decrementAndGet();
+                metrics.activeRequests.decrementAndGet();
+                tunnel = true;
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (BackendPool.this) {
+                if (closed) return;
+                closed = true;
+                if (tunnel) {
+                    backend.activeTunnels().decrementAndGet();
+                    metrics.activeTunnels.decrementAndGet();
+                } else {
+                    backend.activeRequests().decrementAndGet();
+                    metrics.activeRequests.decrementAndGet();
+                }
+            }
+        }
     }
 
     public void topologyChanged() {
