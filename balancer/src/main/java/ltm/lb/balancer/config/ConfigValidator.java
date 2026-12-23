@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 
 import ltm.lb.balancer.strategy.Strategies;
 
-/** Validates a config and reports every problem at once (ARCHITECTURE §14). */
+/** Validates a config and reports every problem at once. */
 public final class ConfigValidator {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,16}");
 

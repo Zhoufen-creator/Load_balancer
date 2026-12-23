@@ -10,7 +10,7 @@ import ltm.lb.common.server.MiniHttpServer.Response;
 import ltm.lb.common.util.Clock;
 
 /**
- * {@code GET /metrics} (API.md §4.5, D-020). No delay, no permit, no CPU work: it only reads counters.
+ * {@code GET /metrics}. No delay, no permit, no CPU work: it only reads counters.
  * <p>
  * {@code getProcessCpuLoad()} is slow on Windows (≈ 15–20 ms per call, ≈ 0.5 s for the first one), which would
  * break the "&lt; 5 ms" response target, so a background sampler calls it every {@link #CPU_SAMPLE_MS} ms and the
@@ -26,6 +26,7 @@ public final class MetricsEndpoint {
     private final LongSupplier requestCount;
 
     private final java.lang.management.OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
+    private final java.util.List<java.lang.management.GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
     private volatile Double cpu;
     private volatile Thread sampler;
 
@@ -68,7 +69,7 @@ public final class MetricsEndpoint {
         return Response.json(200, snapshot()).header("Cache-Control", "no-store");
     }
 
-    /** The metrics object, fields in the order of API.md §4.5. */
+    /** Build the backend metrics response. */
     public Map<String, Object> snapshot() {
         Runtime rt = Runtime.getRuntime();
         long max = rt.maxMemory();
@@ -85,6 +86,15 @@ public final class MetricsEndpoint {
         m.put("capacity", maxConcurrent > 0 ? Integer.valueOf(maxConcurrent) : null);
         m.put("requestCount", requestCount.getAsLong());
         m.put("uptimeSec", (System.nanoTime() - startNanos) / 1_000_000_000L);
+        long count = 0, time = 0;
+        for (var gc : collectors) {
+            count += Math.max(0, gc.getCollectionCount());
+            time += Math.max(0, gc.getCollectionTime());
+        }
+        m.put("gcCount", count);
+        m.put("gcTimeMs", time);
+        m.put("imageMaxConcurrent", Workloads.IMAGE_SLOTS);
+        m.put("jvmStartMs", ManagementFactory.getRuntimeMXBean().getStartTime());
         return m;
     }
 

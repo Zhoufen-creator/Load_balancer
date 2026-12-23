@@ -49,11 +49,28 @@ public final class App {
             System.exit(2);
             return;
         }
+        String guard = System.getenv("MEMORY_GUARD_ENABLED");
+        if (guard != null) {
+            if (!guard.equalsIgnoreCase("true") && !guard.equalsIgnoreCase("false")) {
+                throw new IllegalArgumentException("MEMORY_GUARD_ENABLED must be true or false");
+            }
+            cfg.scoring.memoryGuardEnabled = Boolean.parseBoolean(guard);
+        }
         setupLogging(cfg.logging);
         Logger log = Logger.getLogger(App.class.getName());
         LoadBalancer lb = new LoadBalancer(cfg);
         try {
-            lb.start();
+            String tlsPort = System.getenv("LB_TLS_PORT");
+            if (tlsPort == null) {
+                lb.start();
+            } else {
+                var env = System.getenv();
+                var tls = ltm.lb.balancer.proxy.TlsListener.load(Integer.parseInt(tlsPort),
+                        Path.of(env.getOrDefault("LB_TLS_STORE", "/run/secrets/server.p12")),
+                        Path.of(env.getOrDefault("LB_TLS_PASSWORD_FILE", "/run/secrets/tls-password")));
+                lb.start(tls);
+                log.info("HTTPS and WSS listening on port " + tls.port());
+            }
         } catch (IOException e) {
             log.severe("cannot start: " + e.getMessage() + " (is the port already in use?)");
             System.exit(1);

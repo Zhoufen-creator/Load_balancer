@@ -1,0 +1,18 @@
+# Apply after docker-compose.local.yml. Keep HTTP and the local admin mapping.
+services:
+  lb:
+    ports:
+      - "127.0.0.1:18443:8443"
+    environment:
+      LB_TLS_PORT: "8443"
+    secrets:
+      - source: identity
+        target: server.p12
+      - source: tls_password
+        target: tls-password
+
+secrets:
+  identity:
+    file: ./.tls/server.p12
+  tls_password:
+    file: ./.tls/password.txt

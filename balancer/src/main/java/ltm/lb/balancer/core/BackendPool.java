@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import ltm.lb.balancer.metrics.Metrics;
 import ltm.lb.balancer.strategy.LoadBalancingStrategy;
 
-/** Named list of backends plus the active strategy. Backends can be added/removed at runtime (Ext 2, FR-31). */
+/** Named list of backends plus the active strategy. Backends can be added/removed at runtime. */
 public final class BackendPool {
     /** Notified after a backend joins or leaves the pool (e.g. the health checker). */
     public interface Listener {

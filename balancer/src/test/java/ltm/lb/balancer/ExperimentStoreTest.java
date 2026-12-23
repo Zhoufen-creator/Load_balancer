@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import ltm.lb.balancer.admin.ExperimentStore;
 
-/** TESTING §6.1: ExperimentStore keeps the newest 200 results, newest last; clear empties it. */
+/** ExperimentStore keeps the newest 200 results, newest last; clear empties it. */
 class ExperimentStoreTest {
 
     static Map<String, Object> result(int n) {

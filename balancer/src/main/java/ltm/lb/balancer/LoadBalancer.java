@@ -38,6 +38,7 @@ import ltm.lb.balancer.proxy.BackendConnectionPool;
 import ltm.lb.balancer.proxy.HeaderRewriter;
 import ltm.lb.balancer.proxy.ProxyContext;
 import ltm.lb.balancer.proxy.ProxyServer;
+import ltm.lb.balancer.proxy.TlsListener;
 import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.balancer.strategy.Strategies;
 import ltm.lb.common.util.Clock;
@@ -48,7 +49,7 @@ public final class LoadBalancer {
     private static final Logger LOG = Logger.getLogger(LoadBalancer.class.getName());
     private static final long RATE_WINDOW_SEC = 5;
     private static final long REMOVAL_SWEEP_MS = 250;
-    /** How often idle pooled backend sockets are swept (FR-35: at most 1 s). */
+    /** How often idle pooled backend sockets are swept (at most 1 s). */
     static final long CONN_POOL_SWEEP_MS = 500;
 
     private final LbConfig cfg;
@@ -60,19 +61,21 @@ public final class LoadBalancer {
     private final HealthChecker health;
     private final ProxyContext proxyCtx;
     private final ProxyServer proxy;
+    private ProxyServer https;
     private final AdminServer admin;
     private final SnapshotBuilder snapshots;
     private final CommandHandler commands;
-    /** Idle keep-alive backend sockets (FR-35); {@code null} when {@code backendPool.enabled} is off. */
+    /** Idle keep-alive backend sockets; {@code null} when {@code backendPool.enabled} is off. */
     private final BackendConnectionPool backendConnections;
     /** Every backend id ever in the pool, so idle sockets of removed backends are found by the sweep. */
     private final Set<String> knownBackendIds = ConcurrentHashMap.newKeySet();
-    /** Backend {@code /metrics} poller (FR-42); {@code null} when {@code metrics.enabled} is off. */
+    /** Backend {@code /metrics} poller; {@code null} when {@code metrics.enabled} is off. */
     private final MetricsCollector collector;
     /** Live DWS settings (from {@code cfg.scoring}), shared by DWS instances, commands and snapshots. */
     private final AtomicReference<ScoringSettings> scoring;
-    /** Last experiment results from {@code loadgen experiment} (FR-47), in memory only. */
+    /** Last experiment results from {@code loadgen experiment}, in memory only. */
     private final ExperimentStore experiments;
+    private Thread cpuSampler;
     private ScheduledExecutorService scheduler;
     private volatile boolean stopped;
 
@@ -94,7 +97,7 @@ public final class LoadBalancer {
                 cfg.rateLimit.refillPerSecond, cfg.rateLimit.exemptLoopback), clock);
         boolean metricsOn = cfg.metrics != null && cfg.metrics.enabled;
         this.experiments = new ExperimentStore();
-        // hello.defaultAlgorithm = the config file's algorithm at startup (D-031), canonical name; set_algorithm leaves it alone
+        // hello.defaultAlgorithm = the config file's algorithm at startup, canonical name; set_algorithm leaves it alone
         this.hub = new DashboardHub(clock, cfg.stickyCookie != null && cfg.stickyCookie.enabled, metricsOn, experiments,
                 Strategies.canonicalName(cfg.algorithm));
         this.collector = metricsOn ? new MetricsCollector(pool, cfg.metrics, clock) : null;
@@ -126,8 +129,12 @@ public final class LoadBalancer {
         this.admin = new AdminServer(hub, snapshots, new RegistrationHandler(commands), cfg.admin.token);
     }
 
-    /** Startup order (ARCHITECTURE §15): scheduler → first health round → admin plane → data plane. */
+    /** Startup order: scheduler → first health round → admin plane → data plane. */
     public LoadBalancer start() throws IOException {
+        return start(null);
+    }
+
+    public LoadBalancer start(TlsListener tls) throws IOException {
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "lb-scheduler");
             t.setDaemon(true);
@@ -138,6 +145,27 @@ public final class LoadBalancer {
         if (collector != null) {
             schedule(collector::pollRound, 0, cfg.metrics.intervalMs); // only dispatches virtual threads
         }
+        if (collector != null) {
+            schedule(() -> {
+                long now = clock.currentTimeMillis();
+                long threshold = scoring.get().metricStaleMs();
+                for (Backend b : pool.all()) b.metrics().sampleStaleness(now, threshold);
+            }, 250, 250);
+        }
+        // Keep the potentially blocking OS call off the health/metrics scheduler.
+        if (java.lang.management.ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean os) {
+            cpuSampler = Thread.ofPlatform().daemon().name("lb-cpu").start(() -> {
+                try {
+                    while (!Thread.currentThread().isInterrupted()) {
+                        double value = os.getProcessCpuLoad();
+                        metrics.processCpu = value < 0 ? null : value;
+                        Thread.sleep(1000);
+                    }
+                } catch (InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
         schedule(hub::broadcastSnapshot, cfg.admin.snapshotIntervalMs, cfg.admin.snapshotIntervalMs);
         schedule(() -> rateLimiter.evictIdle(120_000), 60_000, 60_000);
         schedule(this::rateLimitWindow, RATE_WINDOW_SEC * 1000, RATE_WINDOW_SEC * 1000);
@@ -146,8 +174,17 @@ public final class LoadBalancer {
         if (backendConnections != null) {
             schedule(() -> sweepBackendConnections(backendConnections, pool, knownBackendIds), CONN_POOL_SWEEP_MS, CONN_POOL_SWEEP_MS);
         }
-        admin.start(cfg.admin.host, cfg.admin.port);
-        proxy.start(cfg.listen.host, cfg.listen.port);
+        try {
+            admin.start(cfg.admin.host, cfg.admin.port);
+            if (tls != null) {
+                https = new ProxyServer(proxyCtx);
+                https.start(cfg.listen.host, tls);
+            }
+            proxy.start(cfg.listen.host, cfg.listen.port);
+        } catch (IOException e) {
+            stop(0);
+            throw e;
+        }
         return this;
     }
 
@@ -161,7 +198,7 @@ public final class LoadBalancer {
         }, initialMs, periodMs, TimeUnit.MILLISECONDS);
     }
 
-    /** remove_backend sweep (FR-31): drop backends scheduled for removal once they have no requests or tunnels. */
+    /** remove_backend sweep: drop backends scheduled for removal once they have no requests or tunnels. */
     static List<Backend> removeIdleBackends(BackendPool pool, EventSink events) {
         List<Backend> removed = pool.removeIdle();
         for (Backend b : removed) {
@@ -176,7 +213,7 @@ public final class LoadBalancer {
     }
 
     /**
-     * Pooled-socket sweep (FR-35): close idle sockets past their idle timeout, and every idle socket of a backend that
+     * Pooled-socket sweep: close idle sockets past their idle timeout, and every idle socket of a backend that
      * is DOWN or no longer in the pool.
      */
     static void sweepBackendConnections(BackendConnectionPool conns, BackendPool pool, Set<String> knownIds) {
@@ -209,7 +246,7 @@ public final class LoadBalancer {
     }
 
     /**
-     * Graceful shutdown (ARCHITECTURE §15): stop accepting, answer in-flight requests with Connection: close, wait ≤ 5 s,
+     * Graceful shutdown: stop accepting, answer in-flight requests with Connection: close, wait ≤ 5 s,
      * close tunnels and dashboards, stop the scheduler.
      */
     public void stop() {
@@ -226,6 +263,7 @@ public final class LoadBalancer {
         }
         LOG.info("shutting down: no longer accepting connections");
         proxy.stopAccepting();
+        if (https != null) https.stopAccepting();
         proxyCtx.shuttingDown(true);
         long deadline = System.currentTimeMillis() + graceMs;
         while (metrics.activeRequests.get() > 0 && System.currentTimeMillis() < deadline) {
@@ -243,11 +281,13 @@ public final class LoadBalancer {
         hub.closeAll();
         admin.stop();
         proxy.closeAll();
+        if (https != null) https.closeAll();
         if (backendConnections != null) {
             backendConnections.closeAll();
         }
         health.stop();
         if (scheduler != null) {
+            if (cpuSampler != null) cpuSampler.interrupt();
             scheduler.shutdownNow();
         }
         if (collector != null) {
@@ -258,6 +298,10 @@ public final class LoadBalancer {
 
     public int port() {
         return proxy.port();
+    }
+
+    public int httpsPort() {
+        return https == null ? -1 : https.port();
     }
 
     public int adminPort() {

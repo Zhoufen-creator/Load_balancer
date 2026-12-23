@@ -32,8 +32,8 @@ import com.google.gson.JsonObject;
 import ltm.lb.loadgen.AdminClient.AdminException;
 
 /**
- * {@code loadgen experiment} (API.md §6.2, ARCHITECTURE §17.1, D-027): drives the algorithm comparison of
- * EXPERIMENTS.md over the admin WebSocket, writes a CSV and a Markdown summary and reports every run to the LB.
+ * {@code loadgen experiment} compares algorithms and writes CSV and Markdown results.
+ * The admin WebSocket switches algorithms and reports each run to the LB.
  *
  * <p>{@link #run(String[], PrintStream, PrintStream)} returns the exit code (0 normal, 2 bad arguments or unknown
  * algorithm, 3 admin connection failed or command rejected) and never calls {@code System.exit}.
@@ -57,6 +57,7 @@ public final class ExperimentRunner {
         int concurrency;
         int repeats = 3;
         int warmupRequests = 200;
+        int warmupSeconds;
         int pauseS = 5;
         String scenario = "-";
         String label = "main";
@@ -65,6 +66,7 @@ public final class ExperimentRunner {
         double midrunAtS = -1;
         String midrunUrl;
         final List<String> afterRun = new ArrayList<>();
+        String certificate;
         String out = "reports/experiments";
         int timeoutMs = 10000;
         Workload workload;
@@ -84,12 +86,13 @@ public final class ExperimentRunner {
                 String v = args[++i];
                 switch (k) {
                     case "after-run" -> afterRuns.add(v);
-                    case "url", "admin", "admin-token", "algorithms", "requests", "duration-s", "concurrency", "repeats", "warmup-requests", "pause-s",
+                    case "url", "ca-cert", "admin", "admin-token", "algorithms", "requests", "duration-s", "concurrency", "repeats", "warmup-requests", "warmup-s", "pause-s",
                             "scenario", "label", "weights", "selection", "midrun", "out", "timeout-ms", "task", "mode", "seed" -> single.put(k, v);
                     default -> throw new IllegalArgumentException("unknown option --" + k);
                 }
             }
             Config c = new Config();
+            c.certificate = single.get("ca-cert");
             c.url = need(single, "url");
             c.admin = need(single, "admin");
             checkUri(c.url, "--url", "http", "https");
@@ -126,6 +129,11 @@ public final class ExperimentRunner {
                 throw new IllegalArgumentException("--concurrency must be >= 1");
             }
             c.repeats = single.containsKey("repeats") ? num(single, "repeats", 1) : c.repeats;
+            if (single.containsKey("warmup-s")) {
+                if (single.containsKey("warmup-requests")) throw new IllegalArgumentException("Choose one warmup unit");
+                c.warmupSeconds = num(single, "warmup-s", 1);
+                c.warmupRequests = 0;
+            }
             c.warmupRequests = single.containsKey("warmup-requests") ? num(single, "warmup-requests", 0) : c.warmupRequests;
             c.pauseS = single.containsKey("pause-s") ? num(single, "pause-s", 0) : c.pauseS;
             c.timeoutMs = single.containsKey("timeout-ms") ? num(single, "timeout-ms", 1) : c.timeoutMs;
@@ -250,11 +258,14 @@ public final class ExperimentRunner {
             return 2;
         }
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
-        HttpClient http = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofMillis(cfg.timeoutMs))
-                .executor(exec)
-                .build();
+        HttpClient http;
+        try {
+            http = LoadGen.httpClient(cfg.timeoutMs, exec, cfg.certificate);
+        } catch (IllegalArgumentException e) {
+            exec.shutdownNow();
+            err.println(e.getMessage());
+            return 2;
+        }
         AdminClient admin = null;
         try {
             try {
@@ -276,7 +287,8 @@ public final class ExperimentRunner {
 
     /** The summary of one measured run. */
     record RunResult(String algorithm, int repeat, String selection, Map<String, Double> weights, long requests, int concurrency, double durationS,
-            double throughput, double p50, double p95, double p99, long errors, Map<String, Double> share, Map<String, Double> taskP95) {
+            double throughput, double p50, double p95, double p99, long errors, Map<String, Double> share, Map<String, Double> taskP95,
+            Map<String, Number> telemetry) {
     }
 
     private final Config cfg;
@@ -405,10 +417,12 @@ public final class ExperimentRunner {
             }
         }
 
-        if (cfg.warmupRequests > 0) {
-            LoadGen.runLoad(http, exec, cfg.workload, cfg.warmupRequests, 0, cfg.concurrency, cfg.timeoutMs, false);
+        if (cfg.warmupRequests > 0 || cfg.warmupSeconds > 0) {
+            LoadGen.runLoad(http, exec, cfg.workload, cfg.warmupRequests, cfg.warmupSeconds, cfg.concurrency, cfg.timeoutMs, false);
         }
 
+        var telemetry = new Telemetry();
+        admin.boundary(telemetry);
         String tag = alg + " run " + repeat;
         AtomicBoolean fired = new AtomicBoolean();
         Thread mid = null;
@@ -434,17 +448,18 @@ public final class ExperimentRunner {
                         cfg.midrunAtS));
             }
         }
+        admin.boundary(null);
         for (String u : cfg.afterRun) {
             post(u, "after-run POST (" + tag + ")");
         }
 
-        RunResult res = summarize(alg, repeat, selection, weights, phase);
+        RunResult res = summarize(alg, repeat, selection, weights, phase, telemetry);
         results.add(res);
         out.println(runLine(res));
         sendResult(res);
     }
 
-    private RunResult summarize(String alg, int repeat, String selection, Map<String, Double> weights, LoadGen.Phase phase) {
+    private RunResult summarize(String alg, int repeat, String selection, Map<String, Double> weights, LoadGen.Phase phase, Telemetry telemetry) {
         LoadGen.Stats st = phase.stats();
         List<Double> lat = st.sortedLatencies();
         long total = st.total();
@@ -457,9 +472,18 @@ public final class ExperimentRunner {
             var samples = stats.sortedLatencies();
             if (!samples.isEmpty()) taskP95.put(task, ExperimentSummary.percentile(samples, 95));
         });
+        var columns = telemetry.columns();
+        columns.put("successRps", ok2xx / Math.max(phase.secs(), 1e-9));
+        for (String task : Workload.TASKS) {
+            var part = st.byTask.get(task);
+            if (part != null) {
+                columns.put("requests_" + task, part.total());
+                columns.put("failed_" + task, part.failed.sum());
+            }
+        }
         return new RunResult(alg, repeat, selection, weights, total, cfg.concurrency, phase.secs(), total / Math.max(phase.secs(), 1e-9),
                 ExperimentSummary.percentile(lat, 50), ExperimentSummary.percentile(lat, 95), ExperimentSummary.percentile(lat, 99), total - ok2xx,
-                share, taskP95);
+                share, taskP95, columns);
     }
 
     private void sendResult(RunResult r) {
@@ -546,7 +570,7 @@ public final class ExperimentRunner {
         return s.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
-    /** CSV with the columns of API.md §6.2, one row per run, {@code share_<id>} for every backend id seen. */
+    /** CSV with one row per run and {@code share_<id>} for every backend id seen. */
     String csv() {
         Set<String> ids = shareIds();
         StringBuilder sb = new StringBuilder("scenario,label,algorithm,repeat,selection,weights,requests,concurrency,durationS,throughput,p50,p95,p99,errors");
@@ -555,6 +579,9 @@ public final class ExperimentRunner {
             sb.append(",mode,seed");
             Workload.TASKS.forEach(t -> sb.append(",p95_").append(t));
         }
+        Set<String> columns = new LinkedHashSet<>();
+        results.forEach(run -> columns.addAll(run.telemetry().keySet()));
+        columns.forEach(key -> sb.append(',').append(key));
         sb.append('\n');
         for (RunResult r : results) {
             sb.append(cell(cfg.scenario)).append(',').append(cell(cfg.label)).append(',').append(r.algorithm()).append(',').append(r.repeat()).append(',')
@@ -570,6 +597,11 @@ public final class ExperimentRunner {
                     sb.append(',');
                     if (r.taskP95().containsKey(t)) sb.append(f(r.taskP95().get(t), 3));
                 }
+            }
+            for (String key : columns) {
+                sb.append(',');
+                Number value = r.telemetry().get(key);
+                if (value != null) sb.append(value);
             }
             sb.append('\n');
         }
@@ -596,7 +628,7 @@ public final class ExperimentRunner {
         return sb.toString();
     }
 
-    /** Markdown summary: mean ± sd (sample sd) per algorithm (EXPERIMENTS §7) and the warnings. */
+    /** Markdown summary: mean ± sd (sample sd) per algorithm and the warnings. */
     String markdown(String stamp) {
         Set<String> ids = shareIds();
         StringBuilder sb = new StringBuilder();
@@ -607,7 +639,8 @@ public final class ExperimentRunner {
                 .append(", mode=").append(cfg.workload.mode).append(", seed=").append(cfg.workload.seed).append('\n');
         sb.append("- Load: concurrency ").append(cfg.concurrency).append(", ")
                 .append(cfg.durationS > 0 ? cfg.durationS + " s per run" : cfg.requests + " requests per run").append(", warm-up ")
-                .append(cfg.warmupRequests).append(" requests, ").append(cfg.repeats).append(" repeat(s), pause ").append(cfg.pauseS).append(" s\n");
+                .append(cfg.warmupSeconds > 0 ? cfg.warmupSeconds + " s" : cfg.warmupRequests + " requests")
+                .append(", ").append(cfg.repeats).append(" repeat(s), pause ").append(cfg.pauseS).append(" s\n");
         if (cfg.weights != null || cfg.selection != null) {
             sb.append("- DWS settings: weights ").append(cfg.weights == null ? "unchanged" : String.format(Locale.ROOT, "%s,%s,%s,%s", cfg.weights[0],
                     cfg.weights[1], cfg.weights[2], cfg.weights[3])).append(", selection ").append(cfg.selection == null ? "unchanged" : cfg.selection)

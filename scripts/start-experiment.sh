@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start one experiment scenario in the background (EXPERIMENTS.md section 3): backends A, B, C with the scenario's
+# Start one experiment scenario in the background: backends A, B, C with the scenario's
 # --cpu-work-ms / --delay-ms / --max-concurrent flags, and the load balancer with config/lb-experiment.json.
 # Stops any running demo/experiment processes first. Logs and PIDs go to logs/.
 # Usage: ./scripts/start-experiment.sh S1|S2|S3 [--no-build]
@@ -26,7 +26,7 @@ for _ in $(seq 1 40); do
 done
 if [ -n "$busy" ]; then echo "Ports still in use:$busy" >&2; exit 1; fi
 
-# scenario table (EXPERIMENTS section 3); S3 starts like S1, the slowdown is injected by loadgen
+# scenario table; S3 starts like S1, the slowdown is injected by loadgen
 start_backend() { # id port cpu delay max
   nohup java -jar backend/target/backend.jar --id "$1" --port "$2" --cpu-work-ms "$3" --delay-ms "$4" --max-concurrent "$5" \
     > "logs/backend-$1.out" 2> "logs/backend-$1.err" &

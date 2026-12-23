@@ -51,7 +51,7 @@ import ltm.lb.common.http.HttpHeadReader;
 import ltm.lb.common.http.HttpResponseHead;
 import ltm.lb.common.util.Json;
 
-/** Integration tests IT-01 … IT-20 (TESTING.md §3): in-process backends + LB on ephemeral ports. */
+/** Integration tests IT-01 … IT-20: in-process backends + LB on ephemeral ports. */
 class LoadBalancerIT {
     final Map<String, BackendApp> backends = new HashMap<>();
     final Map<String, Integer> ports = new HashMap<>();
@@ -274,7 +274,7 @@ class LoadBalancerIT {
         assertEquals(0, failures, "no failed GET while B dies");
         assertNotNull(watcher);
         watcher.join(6000);
-        // Bound: interval x 2 + timeout (TESTING 3, IT-05) plus 250 ms margin for scheduler/probe-start jitter.
+        // Bound: interval x 2 + timeout plus 250 ms margin for scheduler/probe-start jitter.
         long bound = 200 * 2 + 100 + 250;
         assertTrue(downAfterMs.get() >= 0 && downAfterMs.get() <= bound,
                 "B DOWN after " + downAfterMs.get() + " ms (bound " + bound + ")");

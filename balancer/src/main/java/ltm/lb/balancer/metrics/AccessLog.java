@@ -20,7 +20,7 @@ import java.util.logging.Logger;
 import ltm.lb.common.util.Clock;
 
 /**
- * One line per request and per closed tunnel (ARCHITECTURE §13).
+ * One line per request and per closed tunnel.
  *
  * <p>The line is built on the request thread, but publishing it to the {@code java.util.logging} handlers (console + file,
  * both synchronized and flushing per record) happens on one background writer thread. The request thread therefore never

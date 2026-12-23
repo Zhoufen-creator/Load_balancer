@@ -5,11 +5,11 @@ import java.util.Locale;
 import ltm.lb.balancer.config.LbConfig;
 
 /**
- * Immutable scoring configuration for {@link DynamicWeightedScoring} (ARCHITECTURE §7.1, D-025). Weights are always
+ * Immutable scoring configuration for {@link DynamicWeightedScoring}. Weights are always
  * normalized to sum 1. Kept behind an {@code AtomicReference} and replaced as a whole on live changes.
  */
 public record ScoringSettings(double wCpu, double wMem, double wLoad, double wLatency, Selection selection,
-        double latencyRefMs, double defaultCapacity, double memGuard, long metricStaleMs, long latencyStaleMs) {
+        double latencyRefMs, double defaultCapacity, double memGuard, long metricStaleMs, long latencyStaleMs, boolean memoryGuardEnabled) {
 
     /** Selection mode: power of two choices (default) or argmin over all candidates (experiments only). */
     public enum Selection {
@@ -50,10 +50,10 @@ public record ScoringSettings(double wCpu, double wMem, double wLoad, double wLa
     public static ScoringSettings from(LbConfig.ScoringConfig c) {
         LbConfig.Weights w = c.weights;
         return new ScoringSettings(w.cpu, w.mem, w.load, w.latency, Selection.parse(c.selection), c.latencyRefMs,
-                c.defaultCapacity, c.memGuard, c.metricStaleMs, c.latencyStaleMs);
+                c.defaultCapacity, c.memGuard, c.metricStaleMs, c.latencyStaleMs, c.memoryGuardEnabled);
     }
 
-    /** Defaults of API.md §5 (0.35/0.15/0.30/0.20, P2C, 200 ms, K 8, guard 0.90, 3 s, 10 s). */
+    /** Scoring defaults (0.35/0.15/0.30/0.20, P2C, 200 ms, K 8, guard 0.90, 3 s, 10 s). */
     public static ScoringSettings defaults() {
         return from(new LbConfig.ScoringConfig());
     }
@@ -61,12 +61,12 @@ public record ScoringSettings(double wCpu, double wMem, double wLoad, double wLa
     /** Copy with new weights (normalized). */
     public ScoringSettings withWeights(double cpu, double mem, double load, double latency) {
         return new ScoringSettings(cpu, mem, load, latency, selection, latencyRefMs, defaultCapacity, memGuard,
-                metricStaleMs, latencyStaleMs);
+                metricStaleMs, latencyStaleMs, memoryGuardEnabled);
     }
 
     /** Copy with a new selection mode. */
     public ScoringSettings withSelection(Selection sel) {
         return new ScoringSettings(wCpu, wMem, wLoad, wLatency, sel, latencyRefMs, defaultCapacity, memGuard,
-                metricStaleMs, latencyStaleMs);
+                metricStaleMs, latencyStaleMs, memoryGuardEnabled);
     }
 }

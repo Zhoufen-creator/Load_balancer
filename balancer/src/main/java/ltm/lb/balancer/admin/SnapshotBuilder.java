@@ -16,7 +16,7 @@ import ltm.lb.balancer.strategy.ScoreCalculator;
 import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.common.util.Clock;
 
-/** Builds the snapshot message (API.md §3.3). */
+/** Builds the snapshot message. */
 public final class SnapshotBuilder {
     private final BackendPool pool;
     private final Metrics metrics;
@@ -40,7 +40,7 @@ public final class SnapshotBuilder {
         this.scoring = scoring;
     }
 
-    /** {@code scoring} block (API.md §3.3): current DWS configuration, weights normalized. */
+    /** {@code scoring} block: current DWS configuration, weights normalized. */
     private static Map<String, Object> scoringOf(ScoringSettings s) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("weights", CommandHandler.weightsOf(s));
@@ -50,11 +50,12 @@ public final class SnapshotBuilder {
         m.put("selection", s.selection().name());
         m.put("latencyRefMs", s.latencyRefMs());
         m.put("defaultCapacity", s.defaultCapacity());
+        m.put("memoryGuardEnabled", s.memoryGuardEnabled());
         m.put("memGuard", s.memGuard());
         return m;
     }
 
-    /** {@code backends[].score} (API.md §3.3): computed for every algorithm (display); NaN components are null. */
+    /** {@code backends[].score}: computed for every algorithm (display); NaN components are null. */
     private static Map<String, Object> scoreOf(ScoreCalculator.Score sc) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("C", round3OrNull(sc.c()));
@@ -70,9 +71,16 @@ public final class SnapshotBuilder {
         return Double.isNaN(v) || Double.isInfinite(v) ? null : Double.valueOf(Math.round(v * 1000) / 1000.0);
     }
 
-    /** {@code backends[].metrics} (API.md §3.3): smoothed cpu/mem to 3 decimals, ageMs since the last successful poll. */
+    /** {@code backends[].metrics}: smoothed cpu/mem to 3 decimals, ageMs since the last successful poll. */
     private Map<String, Object> metricsOf(BackendMetrics bmx) {
         Map<String, Object> mm = new LinkedHashMap<>();
+        mm.putAll(bmx.runtime());
+        long now = clock.currentTimeMillis();
+        bmx.down.write(mm, "down", now);
+        bmx.stale.write(mm, "stale", now);
+        mm.put("healthTimeouts", bmx.healthTimeouts.sum());
+        mm.put("metricsTimeouts", bmx.metricsTimeouts.sum());
+        mm.put("memoryGuardExclusions", bmx.memoryGuardExclusions.sum());
         mm.put("supported", bmx.supported());
         mm.put("cpu", ratio(bmx.cpuEwma()));
         mm.put("mem", ratio(bmx.memEwma()));
@@ -125,7 +133,17 @@ public final class SnapshotBuilder {
         t.put("rateLimited", metrics.rateLimited.sum());
         t.put("retries", metrics.retries.sum());
         t.put("clientAborts", metrics.clientAborts.sum());
+        t.put("connectTimeouts", metrics.connectTimeouts.sum());
+        t.put("readTimeouts", metrics.readTimeouts.sum());
+        t.put("retrySuccesses", metrics.retrySuccesses.sum());
+        t.put("retryFailures", metrics.retryFailures.sum());
         m.put("totals", t);
+        var rt = Runtime.getRuntime();
+        var lb = new LinkedHashMap<String, Object>();
+        lb.put("cpu", metrics.processCpu);
+        lb.put("memUsedBytes", rt.totalMemory() - rt.freeMemory());
+        lb.put("memMaxBytes", rt.maxMemory());
+        m.put("lb", lb);
 
         long sum = 0;
         for (Backend b : pool.all()) {

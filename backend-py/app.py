@@ -1,4 +1,4 @@
-"""Demo backend in Python + aiohttp (API.md section 4), a drop-in peer of the Java backend.
+"""Demo backend in Python + aiohttp, a drop-in peer of the Java backend.
 
 Usage:
     python backend-py/app.py --id P --port 9005 [--host 0.0.0.0] [--color "#00838f"]
@@ -214,7 +214,7 @@ class Backend:
         return web.Response(status=200, body=body, headers={"Content-Type": ct})
 
     async def metrics(self, request: web.Request) -> web.StreamResponse:
-        """GET /metrics (API.md 4.5, D-020): no delay, no permit; only reads counters."""
+        """GET /metrics: no delay, no permit; only reads counters."""
         resp = json_response(200, self.metrics_snapshot())
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -415,7 +415,7 @@ def create_app(backend_id: str, color: Optional[str] = None, delay_ms: int = 0, 
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="backend-py", description="Demo backend (Python/aiohttp), API.md section 4")
+    p = argparse.ArgumentParser(prog="backend-py", description="Demo backend (Python/aiohttp)")
     p.add_argument("--id", required=True)
     p.add_argument("--port", required=True, type=int)
     p.add_argument("--host", default="0.0.0.0")

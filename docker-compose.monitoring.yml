@@ -1,9 +1,12 @@
 # For CPU-bound tests with --max-concurrent 8. Leave two carriers for health/metrics.
 x-scheduler: &scheduler
   environment:
-    JDK_JAVA_OPTIONS: "-Djdk.virtualThreadScheduler.parallelism=10"
+    JDK_JAVA_OPTIONS: "-Djdk.virtualThreadScheduler.parallelism=${LB_PARALLELISM:-10}"
 
 services:
+  lb:
+    environment:
+      MEMORY_GUARD_ENABLED: "${MEMORY_GUARD_ENABLED:-false}"
   backend-a: *scheduler
   backend-b: *scheduler
   backend-c: *scheduler

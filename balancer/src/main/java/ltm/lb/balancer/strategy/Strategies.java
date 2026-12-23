@@ -13,7 +13,7 @@ public final class Strategies {
     private Strategies() {
     }
 
-    /** Maps the v1 alias to LEAST_ACTIVE_REQUESTS (D-018); other values are returned unchanged. */
+    /** Maps the v1 alias to LEAST_ACTIVE_REQUESTS; other values are returned unchanged. */
     public static String canonicalName(String name) {
         return "LEAST_CONNECTIONS".equals(name) ? "LEAST_ACTIVE_REQUESTS" : name;
     }

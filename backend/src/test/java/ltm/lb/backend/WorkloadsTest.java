@@ -35,6 +35,13 @@ class WorkloadsTest {
     }
 
     @Test
+    void explicitImageCapacityIsBounded() {
+        assertEquals(3, Workloads.imageSlots("3"));
+        assertThrows(IllegalArgumentException.class, () -> Workloads.imageSlots("0"));
+        assertThrows(IllegalArgumentException.class, () -> Workloads.imageSlots("9"));
+    }
+
+    @Test
     void primesInclusiveAndBounded() throws Exception {
         var result = Json.parseObject(new String(get("prime?limit=101").body(), java.nio.charset.StandardCharsets.UTF_8));
         assertEquals(26, result.get("primeCount").getAsInt());

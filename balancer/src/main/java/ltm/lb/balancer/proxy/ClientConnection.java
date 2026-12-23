@@ -34,7 +34,7 @@ import ltm.lb.common.util.IoUtil;
 import ltm.lb.common.ws.WebSocketHandshake;
 
 /**
- * Keep-alive loop for one client socket (ARCHITECTURE §5): read head → rate limit → select backend → relay one exchange
+ * Keep-alive loop for one client socket: read head → rate limit → select backend → relay one exchange
  * (with retries), or switch to a WebSocket tunnel.
  */
 public final class ClientConnection implements Runnable {
@@ -63,6 +63,10 @@ public final class ClientConnection implements Runnable {
     public void run() {
         try {
             socket.setTcpNoDelay(true);
+            if (socket instanceof javax.net.ssl.SSLSocket tls) {
+                tls.setSoTimeout(cfg.timeouts.clientHeaderMs);
+                tls.startHandshake();
+            }
             in = new SocketBufferedInputStream(socket.getInputStream(), 16 * 1024);
             out = new TrackingOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16 * 1024));
             boolean keepAlive = true;
@@ -173,7 +177,7 @@ public final class ClientConnection implements Runnable {
         boolean emptyRetryUsed = false;
         int attempts = 0;
         boolean continueSent = false;
-        // FR-35: only body-less, non-upgrade requests may run on (and return) a pooled keep-alive backend socket
+        // Only body-less, non-upgrade requests may run on (and return) a pooled keep-alive backend socket
         BackendConnectionPool conns = ctx.backendConnections;
         boolean poolable = conns != null && !bodyPending && !websocket;
         String pinnedId = ctx.stickyEnabled ? StickySessions.findCookie(head.headers().getAll("Cookie"), ctx.stickyName) : null;
@@ -186,6 +190,7 @@ public final class ClientConnection implements Runnable {
                     finishLocal(head, rid, 503, startNanos);
                     return errorKeepAlive(head, bodyPending, 503, "no healthy backend available", rid, "Retry-After", "5");
                 }
+                ctx.metrics.retryFailures.increment();
                 finishLocal(head, rid, 502, startNanos);
                 return errorKeepAlive(head, bodyPending, 502, "all " + attempts + " attempts to reach a backend failed", rid);
             }
@@ -217,6 +222,7 @@ public final class ClientConnection implements Runnable {
                             bs.setTcpNoDelay(true);
                         } catch (IOException e) {
                             IoUtil.closeQuietly(bs);
+                            if (e instanceof SocketTimeoutException) ctx.metrics.connectTimeouts.increment();
                             LOG.fine("connect to " + b + " failed: " + e);
                             b.recordPassiveFailure();
                             excluded.add(b);
@@ -263,7 +269,7 @@ public final class ClientConnection implements Runnable {
 
     /**
      * @param stale   a pooled socket failed before any response byte: close it and retry once on a new socket
-     * @param release the backend socket may go back to the pool (FR-35)
+     * @param release the backend socket may go back to the pool
      */
     private record ExchangeOutcome(boolean keepAlive, boolean retry, boolean continueSent, boolean stale, boolean release) {
         ExchangeOutcome(boolean keepAlive, boolean retry, boolean continueSent) {
@@ -289,7 +295,7 @@ public final class ClientConnection implements Runnable {
         b.totalRequests().increment();
 
         // 2. forward request head + body
-        HttpRequestHead fwd = ctx.rewriter.forRequest(head, ip, rid, websocket, poolable);
+        HttpRequestHead fwd = ctx.rewriter.forRequest(head, ip, rid, websocket, poolable, socket instanceof javax.net.ssl.SSLSocket);
         try {
             bout.write(fwd.toBytes());
             if (reqFraming.hasBody()) {
@@ -317,7 +323,7 @@ public final class ClientConnection implements Runnable {
                 b.totalRequests().decrement(); // the retry on a new socket counts the request again
                 return ExchangeOutcome.stale(continueSent);
             }
-            // backend reset / closed before sending any response byte: same rule as EOF on the response head (§5 step 9)
+            // backend reset / closed before sending any response byte: same rule as EOF on the response head
             LOG.fine("forwarding request to " + b + " failed: " + e);
             b.recordPassiveFailure();
             if (mayRetryEmpty && !websocket) {
@@ -347,6 +353,7 @@ public final class ClientConnection implements Runnable {
                 anyByte = true;
                 resp = HttpHeadReader.parseResponse(rawHead);
             } catch (SocketTimeoutException e) {
+                ctx.metrics.readTimeouts.increment();
                 b.failures().increment();
                 finishLocal(head, rid, 504, startNanos, b, attempts);
                 return new ExchangeOutcome(sendError(504, "backend " + b.id() + " did not respond within " + cfg.timeouts.backendReadMs + " ms",
@@ -358,7 +365,7 @@ public final class ClientConnection implements Runnable {
                         !clientKeepAlive(head)) && clientKeepAlive(head), false, continueSent);
             } catch (IOException e) {
                 if (!anyByte && pooled) {
-                    // idle pooled socket closed or reset by the backend before it answered (§5 step 9, FR-35)
+                    // idle pooled socket closed or reset by the backend before it answered
                     b.totalRequests().decrement();
                     return ExchangeOutcome.stale(continueSent);
                 }
@@ -431,6 +438,7 @@ public final class ClientConnection implements Runnable {
             if (out.failed) {
                 ctx.metrics.clientAborts.increment();
             } else {
+                if (e instanceof SocketTimeoutException) ctx.metrics.readTimeouts.increment();
                 b.failures().increment();
             }
             finish(head, rid, resp.status(), startNanos, b, attempts, -1);
@@ -441,7 +449,7 @@ public final class ClientConnection implements Runnable {
     }
 
     /**
-     * FR-35 release rule: the response was read completely with self-delimiting framing (Content-Length, chunked or no
+     * Connection reuse rule: the response was read completely with self-delimiting framing (Content-Length, chunked or no
      * body), is HTTP/1.1 without {@code Connection: close}, nothing extra is buffered, the backend is not DOWN and the
      * LB is not shutting down. Every other case (including UNTIL_CLOSE) closes the socket.
      */
@@ -468,7 +476,7 @@ public final class ClientConnection implements Runnable {
 
     // ------------------------------------------------------------------ helpers
 
-    /** The client failed while its request body was being forwarded: not a backend failure (ARCHITECTURE §8). */
+    /** The client failed while its request body was being forwarded: not a backend failure. */
     private ExchangeOutcome clientBodyFailed(HttpRequestHead head, String rid, IOException e, long startNanos, Backend b, int attempts,
                                              boolean continueSent) {
         LOG.fine("client " + ip + " failed while sending its request body: " + e);
@@ -539,6 +547,7 @@ public final class ClientConnection implements Runnable {
     private void finishLocal(HttpRequestHead head, String rid, int status, long startNanos, Backend b, int attempts) {
         long ms = (System.nanoTime() - startNanos) / 1_000_000L;
         ctx.metrics.recordStatus(status);
+        if (attempts > 1) (status == 101 ? ctx.metrics.retrySuccesses : ctx.metrics.retryFailures).increment();
         ctx.accessLog.request(rid, ip, head.requestLine(), b == null ? null : b.id(), status, 0, ms, attempts);
     }
 
@@ -548,6 +557,7 @@ public final class ClientConnection implements Runnable {
         if (b != null && bytes >= 0) {
             b.recordLatency((System.nanoTime() - startNanos) / 1e6);
         }
+        if (attempts > 1) (bytes >= 0 && status < 400 ? ctx.metrics.retrySuccesses : ctx.metrics.retryFailures).increment();
         ctx.accessLog.request(rid, ip, head.requestLine(), b == null ? null : b.id(), status, Math.max(0, bytes), ms, attempts);
     }
 

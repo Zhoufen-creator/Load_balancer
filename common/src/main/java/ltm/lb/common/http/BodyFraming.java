@@ -14,7 +14,7 @@ public record BodyFraming(Type type, long length) {
         return type != Type.NONE && !(type == Type.CONTENT_LENGTH && length == 0);
     }
 
-    /** Request framing (ARCHITECTURE §5 step 3). */
+    /** Request framing. */
     public static BodyFraming forRequest(HttpRequestHead head, long maxBodyBytes) throws HttpParseException {
         Headers h = head.headers();
         boolean hasTe = h.contains("Transfer-Encoding");
@@ -42,7 +42,7 @@ public record BodyFraming(Type type, long length) {
         return NONE;
     }
 
-    /** Response framing (ARCHITECTURE §5 step 10). */
+    /** Response framing. */
     public static BodyFraming forResponse(String requestMethod, HttpResponseHead resp) throws HttpParseException {
         int s = resp.status();
         if ("HEAD".equalsIgnoreCase(requestMethod) || (s >= 100 && s < 200) || s == 204 || s == 304) {

@@ -23,7 +23,15 @@ final class Workloads {
     private static final Map<String, String> SIZES = Map.of("light", "512", "medium", "1080p", "heavy", "1440p");
     private final String id;
     // Leave room for the rest of the JVM even on small demo heaps. Waiters remain in inFlight.
-    private final Semaphore images = new Semaphore((int) Math.clamp(Runtime.getRuntime().maxMemory() / (96L << 20), 1, 8), true);
+    static final int IMAGE_SLOTS = imageSlots(System.getenv("IMAGE_MAX_CONCURRENT"));
+    private final Semaphore images = new Semaphore(IMAGE_SLOTS, true);
+
+    static int imageSlots(String value) {
+        if (value == null) return Math.clamp(Runtime.getRuntime().maxMemory() / (96L << 20), 1, 8);
+        int slots = Integer.parseInt(value);
+        if (slots < 1 || slots > 8) throw new IllegalArgumentException("IMAGE_MAX_CONCURRENT must be 1..8");
+        return slots;
+    }
 
     Workloads(String id) {
         this.id = id;

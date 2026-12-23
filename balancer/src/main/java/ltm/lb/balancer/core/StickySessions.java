@@ -4,7 +4,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
-/** Cookie-based session affinity (FR-32). Pure logic: no I/O, no state. */
+/** Cookie-based session affinity. Pure logic: no I/O, no state. */
 public final class StickySessions {
     private StickySessions() {
     }

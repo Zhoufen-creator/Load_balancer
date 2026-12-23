@@ -7,7 +7,7 @@ import java.util.Optional;
 import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.RequestContext;
 
-/** Rendezvous (highest random weight) hashing on the client IP (D-011). */
+/** Rendezvous (highest random weight) hashing on the client IP. */
 public final class IpHash implements LoadBalancingStrategy {
     @Override
     public String name() {

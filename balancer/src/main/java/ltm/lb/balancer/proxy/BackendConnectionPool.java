@@ -16,8 +16,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import ltm.lb.common.util.Clock;
 
 /**
- * Idle keep-alive sockets to backends, one LIFO deque per backend id (FR-35, D-006).
- * All state is guarded by one {@link ReentrantLock}; sockets are always closed after the lock is released (D-004).
+ * Idle keep-alive sockets to backends, one LIFO deque per backend id.
+ * All state is guarded by one {@link ReentrantLock}; sockets are always closed after the lock is released.
  */
 public final class BackendConnectionPool {
     public static final int MAX_IDLE_PER_BACKEND = 32;

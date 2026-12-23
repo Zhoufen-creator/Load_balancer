@@ -1,4 +1,4 @@
-"""Tests for backend-py/app.py (API.md section 4). Run: python -m unittest discover -s backend-py/tests"""
+"""Tests for backend-py/app.py. Run: python -m unittest discover -s backend-py/tests"""
 
 import asyncio
 import json

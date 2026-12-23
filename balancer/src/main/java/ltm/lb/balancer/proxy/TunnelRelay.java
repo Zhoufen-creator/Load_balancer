@@ -14,7 +14,7 @@ import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.metrics.AccessLog;
 import ltm.lb.common.util.IoUtil;
 
-/** Opaque bidirectional byte tunnel after a WebSocket 101 (ARCHITECTURE §6). */
+/** Opaque bidirectional byte tunnel after a WebSocket 101. */
 public final class TunnelRelay implements Closeable {
     private static final AtomicInteger SEQ = new AtomicInteger();
 

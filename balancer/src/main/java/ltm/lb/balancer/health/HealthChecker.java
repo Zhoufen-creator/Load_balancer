@@ -11,7 +11,7 @@ import ltm.lb.balancer.core.BackendPool;
 import ltm.lb.balancer.core.BackendStatus;
 import ltm.lb.balancer.core.EventSink;
 
-/** Periodic + on-demand health probes driving each backend's state machine (ARCHITECTURE §10). */
+/** Periodic + on-demand health probes driving each backend's state machine. */
 public final class HealthChecker {
     private static final Logger LOG = Logger.getLogger(HealthChecker.class.getName());
 
@@ -115,6 +115,7 @@ public final class HealthChecker {
         if (!inPool(b)) {
             return;
         }
+        if ("timeout".equals(r.error())) b.metrics().healthTimeouts.increment();
         b.lastProbe(new Backend.Probe(r.ok(), r.ms(), System.currentTimeMillis(), r.error()));
         HealthStateMachine m = machines.computeIfAbsent(b.id(), k -> new HealthStateMachine(healthyThreshold, unhealthyThreshold));
         BackendStatus before = m.status();
@@ -122,6 +123,7 @@ public final class HealthChecker {
         if (next == null) {
             return;
         }
+        b.metrics().down.update(next == BackendStatus.DOWN, System.currentTimeMillis());
         b.status(next);
         pool.topologyChanged();
         if (next == BackendStatus.UP) {

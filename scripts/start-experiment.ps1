@@ -1,4 +1,4 @@
-# Start one experiment scenario in the background (EXPERIMENTS.md section 3): backends A, B, C with the scenario's
+# Start one experiment scenario in the background: backends A, B, C with the scenario's
 # --cpu-work-ms / --delay-ms / --max-concurrent flags, and the load balancer with config\lb-experiment.json.
 # Stops any running demo/experiment processes first. Logs go to logs\.
 # Usage: scripts\start-experiment.ps1 -Scenario S1|S2|S3 [-NoBuild]
@@ -30,7 +30,7 @@ for ($i = 0; $i -lt 40; $i++) {
 }
 if ($busy) { Write-Host "Ports still in use: $($busy -join ', ')" -ForegroundColor Red; exit 1 }
 
-# scenario table (EXPERIMENTS section 3); S3 starts like S1, the slowdown is injected by loadgen
+# scenario table; S3 starts like S1, the slowdown is injected by loadgen
 $normal = @{ cpu = 2; delay = 20; max = 8 }
 $weak = @{ cpu = 6; delay = 20; max = 4 }
 $spec = @{ A = $normal; B = $normal; C = $normal }

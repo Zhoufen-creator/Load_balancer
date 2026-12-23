@@ -29,9 +29,9 @@ import ltm.lb.common.ws.WebSocketHandshake;
 import ltm.lb.common.ws.WebSocketSession;
 
 /**
- * Backend side of self-registration (Ext 2, FR-31, API.md §3.5). Connects to the LB's {@code /ws/register} over a plain
- * {@link Socket} (no JDK HTTP client, PROJECT_SPEC §8), sends {@code register}, then {@code metrics} every 5 s. On failure it reconnects with
- * full-jitter exponential backoff (base 500 ms, cap 8 s, D-009) and registers again. {@link #stop()} sends {@code deregister}
+ * Backend side of self-registration. Connects to the LB's {@code /ws/register} over a plain
+ * {@link Socket} (no JDK HTTP client), sends {@code register}, then {@code metrics} every 5 s. On failure it reconnects with
+ * full-jitter exponential backoff (base 500 ms, cap 8 s) and registers again. {@link #stop()} sends {@code deregister}
  * and close 1001; {@link #kill()} just drops the connection.
  */
 final class RegisterClient {

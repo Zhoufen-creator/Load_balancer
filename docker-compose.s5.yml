@@ -3,12 +3,15 @@ services:
   backend-a:
     mem_limit: 1024m
     environment:
+      IMAGE_MAX_CONCURRENT: "3"
       JAVA_TOOL_OPTIONS: "-Xmx640m -Xlog:gc"
   backend-b:
     mem_limit: 768m
     environment:
+      IMAGE_MAX_CONCURRENT: "3"
       JAVA_TOOL_OPTIONS: "-Xmx480m -Xlog:gc"
   backend-c:
     mem_limit: 512m
     environment:
+      IMAGE_MAX_CONCURRENT: "3"
       JAVA_TOOL_OPTIONS: "-Xmx320m -Xlog:gc"

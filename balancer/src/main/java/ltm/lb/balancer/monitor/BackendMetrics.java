@@ -1,9 +1,11 @@
 package ltm.lb.balancer.monitor;
 
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Metrics pulled from one backend's {@code GET /metrics} (ARCHITECTURE §10.1). One instance per {@code Backend}
+ * Metrics pulled from one backend's {@code GET /metrics}. One instance per {@code Backend}
  * instance, so a removed and re-added backend (same id) starts empty.
  *
  * <p>Readers never lock: every field is a volatile reference to an immutable {@link Reading} (value + time of its
@@ -16,7 +18,45 @@ public final class BackendMetrics {
     }
 
     /** Values parsed from one 200 response; {@code null} = not provided. */
-    public record Sample(Double cpu, Double mem, Double capacity, Double inFlight) {
+    public record Sample(Double cpu, Double mem, Double capacity, Double inFlight, Map<String, Long> runtime) {
+        public Sample(Double cpu, Double mem, Double capacity, Double inFlight) {
+            this(cpu, mem, capacity, inFlight, Map.of());
+        }
+    }
+
+    public final LongAdder memoryGuardExclusions = new LongAdder();
+    public final LongAdder healthTimeouts = new LongAdder();
+    public final LongAdder metricsTimeouts = new LongAdder();
+    public final Episode down = new Episode();
+    public final Episode stale = new Episode();
+    private volatile Map<String, Long> runtime = Map.of();
+
+    public Map<String, Long> runtime() { return runtime; }
+
+    /** Cumulative duration includes an episode still in progress at snapshot time. */
+    public static final class Episode {
+        private long since = -1, transitions, duration;
+
+        public synchronized void update(boolean active, long now) {
+            if (active && since < 0) {
+                since = now;
+                transitions++;
+            } else if (!active && since >= 0) {
+                duration += Math.max(0, now - since);
+                since = -1;
+            }
+        }
+
+        public synchronized void write(Map<String, Object> target, String name, long now) {
+            target.put(name + "Transitions", transitions);
+            target.put(name + "DurationMs", duration + (since < 0 ? 0 : Math.max(0, now - since)));
+        }
+    }
+
+    public void sampleStaleness(long now, long threshold) {
+        Reading c = cpuEwma, m = memEwma;
+        stale.update((c != null && now - c.atMillis() > threshold)
+                || (m != null && now - m.atMillis() > threshold), now);
     }
 
     private volatile Reading cpuEwma;
@@ -97,6 +137,7 @@ public final class BackendMetrics {
         if (s.inFlight() != null) {
             inFlight = new Reading(s.inFlight(), nowMillis);
         }
+        runtime = s.runtime();
         lastSuccessMillis = nowMillis;
         supported = true;
     }

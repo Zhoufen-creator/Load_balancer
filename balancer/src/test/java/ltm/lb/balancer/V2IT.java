@@ -33,7 +33,7 @@ import ltm.lb.balancer.config.ConfigValidator;
 import ltm.lb.balancer.config.LbConfig;
 import ltm.lb.common.util.Json;
 
-/** Version 2 integration tests (TESTING section 6.2). In-process harness modelled on {@link Ext2IT}. */
+/** Version 2 integration tests. In-process harness modelled on {@link Ext2IT}. */
 class V2IT {
     final Map<String, BackendApp> backends = new HashMap<>();
     LoadBalancer lb;
@@ -681,7 +681,7 @@ class V2IT {
         }
     }
 
-    // ------------------------------------------------------------------ experiments (FR-47) and hello v2 (FR-50)
+    // ------------------------------------------------------------------ experiments and hello v2
 
     static final String RESULT_JSON = "{\"scenario\":\"S2\",\"label\":\"main\",\"algorithm\":\"DYNAMIC_WEIGHTED_SCORING\",\"repeat\":%d,"
             + "\"selection\":\"P2C\",\"weights\":{\"cpu\":0.35,\"mem\":0.15,\"load\":0.30,\"latency\":0.20},"

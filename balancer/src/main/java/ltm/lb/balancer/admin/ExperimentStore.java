@@ -12,7 +12,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * In-memory copy of the last experiment results sent by {@code loadgen experiment} (FR-47, D-027; ARCHITECTURE §3).
+ * In-memory copy of the last experiment results sent by {@code loadgen experiment}.
  * Newest last, at most {@link #MAX_RESULTS} entries (oldest dropped). Thread-safe; listeners are told after every
  * change (outside the lock) so the dashboard hub can push the full list. Lost on restart by design.
  */

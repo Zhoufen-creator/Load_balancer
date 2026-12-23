@@ -4,7 +4,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Exponentially weighted moving average of latency in ms. Lock-free (CAS on the double's bits): no monitor per request.
- * Also keeps the time of the last sample so DWS can drop a stale R (D-023).
+ * Also keeps the time of the last sample so DWS can drop a stale R.
  * <p>
  * A sample that arrives more than {@code restartAfterMs} after the previous one restarts the average instead of being
  * blended in: an old value says nothing about the server now. Without this, a server that DWS stopped choosing (it was

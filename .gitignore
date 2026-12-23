@@ -6,3 +6,12 @@ logs/
 .idea/
 *.iml
 .vscode/
+.tls/
+*.p12
+*.key
+__pycache__/
+*.py[cod]
+/reports/*/
+!/reports/stage3/
+/reports/stage3/*
+!/reports/stage3/s10.pcap

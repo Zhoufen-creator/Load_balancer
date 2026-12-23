@@ -3,7 +3,7 @@ package ltm.lb.balancer.config;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Configuration model (API.md §5). Plain classes with defaults so Gson keeps them for missing keys. */
+/** Configuration model. Plain classes with defaults so Gson keeps them for missing keys. */
 public final class LbConfig {
     public Listen listen = new Listen();
     public Admin admin = new Admin();
@@ -20,7 +20,7 @@ public final class LbConfig {
     public ScoringConfig scoring = new ScoringConfig();
     public Logging logging = new Logging();
 
-    /** V2 backend metrics polling (API.md §5). */
+    /** V2 backend metrics polling. */
     public static final class MetricsConfig {
         public boolean enabled = true;
         public String path = "/metrics";
@@ -29,12 +29,13 @@ public final class LbConfig {
         public double ewmaAlpha = 0.3;
     }
 
-    /** V2 dynamic weighted scoring (API.md §5, D-025). */
+    /** V2 dynamic weighted scoring. */
     public static final class ScoringConfig {
         public Weights weights = new Weights();
         public String selection = "P2C";
         public double latencyRefMs = 200;
         public double defaultCapacity = 8;
+        public boolean memoryGuardEnabled = true;
         public double memGuard = 0.90;
         public int metricStaleMs = 3000;
         public int latencyStaleMs = 10000;
@@ -165,7 +166,7 @@ public final class LbConfig {
         public String name = "LB_STICKY";
     }
 
-    /** Backend keep-alive connection pooling (FR-35); named to avoid clashing with core.BackendPool. */
+    /** Backend keep-alive connection pooling; named to avoid clashing with core.BackendPool. */
     public static final class BackendPoolConfig {
         public boolean enabled = false;
     }

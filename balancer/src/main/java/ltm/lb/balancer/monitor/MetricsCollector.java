@@ -23,9 +23,9 @@ import ltm.lb.balancer.core.BackendPool;
 import ltm.lb.common.util.Clock;
 
 /**
- * Pulls {@code GET {metrics.path}} from every backend in the pool (ARCHITECTURE §10.1, D-019, D-023).
+ * Pulls {@code GET {metrics.path}} from every backend in the pool.
  * One virtual thread {@code metrics-<id>} per poll, at most one poll in flight per backend. Own socket code like
- * {@code HealthProbe}. Never touches health status (only {@code HealthChecker} does, D-007). Scheduling is done by
+ * {@code HealthProbe}. Never touches health status (only {@code HealthChecker} does). Scheduling is done by
  * the caller ({@link #pollRound()} every {@code metrics.intervalMs}).
  */
 public final class MetricsCollector {
@@ -125,7 +125,7 @@ public final class MetricsCollector {
         m.apply(s, cfg.ewmaAlpha, clock.currentTimeMillis());
     }
 
-    /** Parse an API.md §4.5 body. {@code null} = invalid JSON. Missing/null/non-numeric fields = not provided. */
+    /** Parse a backend metrics response. {@code null} = invalid JSON. Missing/null/non-numeric fields = not provided. */
     static BackendMetrics.Sample parse(String body) {
         JsonElement root;
         try {
@@ -137,7 +137,13 @@ public final class MetricsCollector {
             return null;
         }
         JsonObject o = root.getAsJsonObject();
-        return new BackendMetrics.Sample(number(o, "cpu"), number(o, "mem"), number(o, "capacity"), number(o, "inFlight"));
+        var runtime = new java.util.LinkedHashMap<String, Long>();
+        for (String key : java.util.List.of("gcCount", "gcTimeMs", "jvmStartMs", "imageMaxConcurrent",
+                "cpuCores", "memUsedBytes", "memMaxBytes")) {
+            Double value = number(o, key);
+            if (value != null) runtime.put(key, value.longValue());
+        }
+        return new BackendMetrics.Sample(number(o, "cpu"), number(o, "mem"), number(o, "capacity"), number(o, "inFlight"), runtime);
     }
 
     private static Double number(JsonObject o, String key) {
@@ -221,6 +227,7 @@ public final class MetricsCollector {
             }
             return new Response(code, new String(body, StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
+            if (e instanceof SocketTimeoutException) b.metrics().metricsTimeouts.increment();
             return new Response(-1, null);
         }
     }

@@ -27,7 +27,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 /**
- * Load generator CLI (API.md §6). Independent of the {@code common} module on purpose: uses the JDK HttpClient (forced
+ * Load generator CLI. Independent of the {@code common} module on purpose: uses the JDK HttpClient (forced
  * to HTTP/1.1) and the JDK WebSocket client.
  */
 public final class LoadGen {
@@ -101,6 +101,7 @@ public final class LoadGen {
     private static void usage() {
         System.err.println("""
                 usage:
+                  HTTPS/WSS: use --ca-cert .tls/server.pem for the local demo (http, mixed, ws, flood, experiment).
                   loadgen mixed --url http://127.0.0.1:18880 --requests 1000 --concurrency 8 [--mode medium] [--seed 42]
                   http and experiment also accept --task info|prime|resize|sleep|mixed --mode light|medium|heavy --seed 42
                   loadgen http  --url http://127.0.0.1:8080/api/info --requests 1000 --concurrency 50 [--duration-s N] [--timeout-ms 10000]
@@ -108,14 +109,33 @@ public final class LoadGen {
                   loadgen flood --url http://127.0.0.1:8080/api/info --rps 50 --duration-s 10
                   loadgen experiment --url http://127.0.0.1:8080/api/info --admin ws://127.0.0.1:8081/ws/admin [--admin-token T]
                                      --algorithms ROUND_ROBIN,LEAST_ACTIVE_REQUESTS (--requests N | --duration-s T) --concurrency C
-                                     [--repeats 3] [--warmup-requests 200] [--pause-s 5] [--scenario S2] [--label main]
+                                     [--repeats 3] [--warmup-requests 200 | --warmup-s 15] [--pause-s 5] [--scenario S2] [--label main]
                                      [--weights cpu,mem,load,latency] [--selection P2C|BEST] [--midrun SECONDS:URL]
                                      [--after-run URL]... [--out reports/experiments] [--timeout-ms 10000]
                   loadgen recommend --in reports/experiments/<run folder> [--label main]""");
     }
 
-    private static HttpClient httpClient(int timeoutMs, ExecutorService exec) {
-        return HttpClient.newBuilder()
+    static HttpClient httpClient(int timeoutMs, ExecutorService exec, String certificate) {
+        var builder = HttpClient.newBuilder();
+        if (certificate != null) {
+            try (var in = java.nio.file.Files.newInputStream(java.nio.file.Path.of(certificate))) {
+                var cert = (java.security.cert.X509Certificate) java.security.cert.CertificateFactory
+                        .getInstance("X.509").generateCertificate(in);
+                cert.checkValidity();
+                var trusted = java.security.KeyStore.getInstance("PKCS12");
+                trusted.load(null, null);
+                trusted.setCertificateEntry("demo", cert);
+                var managers = javax.net.ssl.TrustManagerFactory.getInstance(
+                        javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+                managers.init(trusted);
+                var context = javax.net.ssl.SSLContext.getInstance("TLS");
+                context.init(null, managers.getTrustManagers(), null);
+                builder.sslContext(context);
+            } catch (java.io.IOException | java.security.GeneralSecurityException e) {
+                throw new IllegalArgumentException("Cannot load --ca-cert: " + e.getMessage(), e);
+            }
+        }
+        return builder
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofMillis(timeoutMs))
                 .executor(exec)
@@ -136,7 +156,7 @@ public final class LoadGen {
         Workload workload = new Workload(URI.create(url), a.get("task", "url"), a.get("mode", "medium"), Long.parseLong(a.get("seed", "42")));
         if (!workload.type.equals("url")) System.out.printf("Task=%s mode=%s seed=%d%n", workload.type, workload.mode, workload.seed);
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
-        HttpClient client = httpClient(timeoutMs, exec);
+        HttpClient client = httpClient(timeoutMs, exec, a.get("ca-cert", null));
         if (durationS > 0) {
             System.out.printf("Running %d s with concurrency %d against %s%n", durationS, concurrency, url);
         } else {
@@ -337,7 +357,7 @@ public final class LoadGen {
         }
         URI uri = URI.create(url);
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
-        HttpClient client = httpClient(5000, exec);
+        HttpClient client = httpClient(5000, exec, a.get("ca-cert", null));
         Map<Integer, String> serverOf = new ConcurrentHashMap<>();
         AtomicLong reconnects = new AtomicLong();
         AtomicLong failures = new AtomicLong();
@@ -440,7 +460,7 @@ public final class LoadGen {
         }
         URI uri = URI.create(url);
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
-        HttpClient client = httpClient(5000, exec);
+        HttpClient client = httpClient(5000, exec, a.get("ca-cert", null));
         LongAdder sent = new LongAdder();
         LongAdder ok = new LongAdder();
         LongAdder limited = new LongAdder();

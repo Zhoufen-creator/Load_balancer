@@ -1,6 +1,6 @@
-# Run the whole experiment suite S1 -> S2 -> S3 -> S4 (EXPERIMENTS.md sections 4 and 5), restarting the backends
+# Run the whole experiment suite S1 -> S2 -> S3 -> S4, restarting the backends
 # between scenarios, then `loadgen recommend` on the result folder reports\experiments\<yyyyMMdd-HHmm>\.
-# Always stops every process at the end (also on error). Defaults = EXPERIMENTS section 4 (about 15 minutes).
+# Always stops every process at the end (also on error). Default run takes about 15 minutes.
 # Options for a quick trial run: -Requests 200 -Repeats 2 -DurationS 12 -WarmupRequests 20 -PauseS 1
 param(
     [int]$Requests = 3000,
@@ -65,7 +65,7 @@ try {
         '--midrun', "${MidrunS}:http://127.0.0.1:9002/admin/delay?ms=200",
         '--after-run', 'http://127.0.0.1:9002/admin/delay?ms=20'))
 
-    # S4: DWS sensitivity on the S2 configuration (EXPERIMENTS section 5): label, weights cpu,mem,load,latency, selection
+    # S4: DWS sensitivity on the S2 configuration: label, weights cpu,mem,load,latency, selection
     $variants = @(
         @('V0-baseline', '0.35,0.15,0.30,0.20', 'P2C'),
         @('V1-best', '0.35,0.15,0.30,0.20', 'BEST'),

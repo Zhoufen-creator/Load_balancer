@@ -31,10 +31,17 @@ public final class ProxyServer {
     }
 
     public ProxyServer start(String host, int port) throws IOException {
-        ServerSocket ss = new ServerSocket();
+        return start(host, port, new ServerSocket());
+    }
+
+    public ProxyServer start(String host, TlsListener tls) throws IOException {
+        return start(host, tls.port(), tls.socket());
+    }
+
+    private ProxyServer start(String host, int port, ServerSocket ss) throws IOException {
+        serverSocket = ss;
         ss.setReuseAddress(true);
         ss.bind(new InetSocketAddress(InetAddress.getByName(host), port), 1024);
-        serverSocket = ss;
         acceptor = Thread.ofPlatform().name("lb-acceptor").daemon(false).start(this::acceptLoop);
         return this;
     }
@@ -60,7 +67,9 @@ public final class ProxyServer {
                 String ip = s.getInetAddress().getHostAddress();
                 ConnectionLimiter.Result r = ctx.connectionLimiter.tryOpen(ip);
                 if (r != ConnectionLimiter.Result.OK) {
-                    clientThreads.newThread(() -> reject(s, ip, r)).start();
+                    // Do not perform an extra handshake outside the connection limit.
+                    if (s instanceof javax.net.ssl.SSLSocket) IoUtil.closeQuietly(s);
+                    else clientThreads.newThread(() -> reject(s, ip, r)).start();
                     continue;
                 }
                 ctx.metrics.activeConnections.incrementAndGet();
