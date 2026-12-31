@@ -2,7 +2,7 @@ package ltm.lb.balancer.limit;
 
 import ltm.lb.common.util.Clock;
 
-/** Classic token bucket (ARCHITECTURE §11). CPU-only critical section. */
+/** Classic token bucket. CPU-only critical section. */
 public final class TokenBucket {
     private final double capacity;
     private final double refillPerSec;

@@ -9,9 +9,9 @@ import ltm.lb.balancer.metrics.LatencyEwma;
 import ltm.lb.balancer.monitor.BackendMetrics;
 
 /**
- * Computes the DWS score {@code S = Σ w_k·X_k / Σ w_k} over fresh components with {@code w_k > 0} (ARCHITECTURE §7.1,
- * D-021, D-023). Stateless and thread-safe: it reads only volatile/atomic fields of {@link Backend} and its
- * {@link BackendMetrics}; no I/O, no locks. Not final so tests can count calls.
+ * Computes the DWS score {@code S = Σ w_k·X_k / Σ w_k} over fresh components with {@code w_k > 0}.
+ * Reads volatile and atomic fields from {@link Backend} and {@link BackendMetrics} without I/O or locks.
+ * Tests can subclass this calculator to count calls.
  */
 public class ScoreCalculator {
     /** Component names used in {@link Score#stale()}. */
@@ -93,7 +93,7 @@ public class ScoreCalculator {
     }
 
     /**
-     * Memory guard input (D-024): true when {@code b} has a fresh M above {@code s.memGuard()}. Reads only the memory
+     * Memory guard input: true when {@code b} has a fresh M above {@code s.memGuard()}. Reads only the memory
      * reading, so the guard does not cost a full score per candidate.
      */
     public static boolean memoryOverGuard(Backend b, ScoringSettings s, long nowMillis) {

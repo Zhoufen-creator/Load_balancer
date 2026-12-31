@@ -17,7 +17,7 @@ import java.util.TreeSet;
 import java.util.stream.Stream;
 
 /**
- * {@code loadgen recommend} (API.md §6.3, EXPERIMENTS §7.1, D-031): offline step that reads the CSV files written by
+ * {@code loadgen recommend}: offline step that reads the CSV files written by
  * the experiment mode and picks the default algorithm. It talks to no server and never edits any config file.
  *
  * <p>{@link #run(String[], PrintStream, PrintStream)} returns the exit code: 0 recommendation made, 2 bad arguments,
@@ -27,7 +27,7 @@ import java.util.stream.Stream;
 public final class Recommender {
 
     static final List<String> SCENARIOS = List.of("S1", "S2", "S3");
-    /** Simplest first (EXPERIMENTS §7.1 step 4). */
+    /** Simplest first. */
     static final List<String> SIMPLICITY = List.of("ROUND_ROBIN", "LEAST_ACTIVE_REQUESTS", "DYNAMIC_WEIGHTED_SCORING");
     static final int MIN_REPEATS = 2;
 
@@ -132,7 +132,7 @@ public final class Recommender {
             }
         }
 
-        // §7.1 step 1: disqualify algorithms with errors in S1-S3
+        // Disqualify algorithms with errors in S1-S3
         Map<String, String> disqualified = new LinkedHashMap<>();
         List<String> qualified = new ArrayList<>();
         for (String a : algs) {
@@ -290,7 +290,7 @@ public final class Recommender {
         } else {
             md.append("No flag: ").append(chosen).append(" is not meaningfully worse than ROUND_ROBIN in S1.\n");
         }
-        md.append("\nRule of thumb (EXPERIMENTS §7): a difference is meaningful only if larger than twice the larger standard deviation of the two groups; ");
+        md.append("\nRule of thumb: a difference is meaningful only if larger than twice the larger standard deviation of the two groups; ");
         md.append("with 3 repeats this is not a formal significance test. This tool does not edit any config file.\n");
         String text = md.toString();
 

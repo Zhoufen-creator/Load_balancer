@@ -17,7 +17,7 @@ import ltm.lb.common.server.MiniHttpServer;
 import ltm.lb.common.server.MiniHttpServer.Request;
 import ltm.lb.common.server.MiniHttpServer.Response;
 
-/** Demo backend (API.md §4). Several instances run with different id/port/color. */
+/** Demo backend. Several instances run with different id/port/color. */
 public final class BackendApp {
     private static final Logger LOG = Logger.getLogger(BackendApp.class.getName());
 
@@ -33,7 +33,7 @@ public final class BackendApp {
     private final FaultState fault;
     private final Semaphore capacity;
     private final AtomicLong requestCount = new AtomicLong();
-    /** Business requests holding or waiting for a permit (API.md §4.5). */
+    /** Business requests holding or waiting for a permit. */
     private final AtomicInteger inFlight = new AtomicInteger();
     private final CpuWork cpuWork;
     private final MetricsEndpoint metrics;
@@ -58,6 +58,10 @@ public final class BackendApp {
         server.route("GET", "/health", this::health);
         server.route("GET", "/metrics", metrics::handle);
         server.route("GET", "/api/info", r -> work(r, this::info));
+        Workloads tasks = new Workloads(opts.id());
+        server.route("GET", "/api/prime", r -> work(r, tasks::prime));
+        server.route("GET", "/api/sleep", r -> work(r, tasks::sleep));
+        server.route("GET", "/api/image/resize", r -> work(r, tasks::image));
         server.route("GET", "/api/headers", r -> work(r, this::headers));
         server.route("GET", "/slow", this::slow);
         server.route("POST", "/echo", r -> work(r, this::echo));
@@ -129,7 +133,7 @@ public final class BackendApp {
     }
 
     /**
-     * Business request pipeline (ARCHITECTURE §16): acquire permit → CPU work → artificial delay → respond →
+     * Business request pipeline: acquire permit → CPU work → artificial delay → respond →
      * release permit. {@code inFlight} covers the whole span, including the wait for the permit.
      */
     private Response work(Request r, Work w) throws Exception {
@@ -364,6 +368,7 @@ public final class BackendApp {
             return;
         }
         BackendApp app = new BackendApp(o);
+        Workloads.warmupImages();
         try {
             app.start();
         } catch (IOException e) {

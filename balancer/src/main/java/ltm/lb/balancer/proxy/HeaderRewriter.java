@@ -9,7 +9,7 @@ import ltm.lb.common.http.HttpRequestHead;
 import ltm.lb.common.http.HttpResponseHead;
 import ltm.lb.common.util.Ids;
 
-/** Request/response header rewriting (ARCHITECTURE §9.2). */
+/** Request/response header rewriting. */
 public final class HeaderRewriter {
     private static final Set<String> HOP_BY_HOP = Set.of("connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade");
 
@@ -31,10 +31,15 @@ public final class HeaderRewriter {
     }
 
     /**
-     * @param backendKeepAlive the backend socket may be reused (FR-35): send {@code Connection: keep-alive} instead of
+     * @param backendKeepAlive the backend socket may be reused: send {@code Connection: keep-alive} instead of
      *                         {@code close}; ignored for WebSocket upgrades, which always send {@code Connection: Upgrade}
      */
     public HttpRequestHead forRequest(HttpRequestHead head, String clientIp, String requestId, boolean websocket, boolean backendKeepAlive) {
+        return forRequest(head, clientIp, requestId, websocket, backendKeepAlive, false);
+    }
+
+    public HttpRequestHead forRequest(HttpRequestHead head, String clientIp, String requestId, boolean websocket,
+                                      boolean backendKeepAlive, boolean secure) {
         Headers in = head.headers();
         Headers out = new Headers();
         List<String> named = in.tokens("Connection");
@@ -58,7 +63,7 @@ public final class HeaderRewriter {
         out.add("Connection", websocket ? "Upgrade" : backendKeepAlive ? "keep-alive" : "close");
         List<String> xff = in.getAll("X-Forwarded-For");
         out.add("X-Forwarded-For", xff.isEmpty() ? clientIp : String.join(", ", xff) + ", " + clientIp);
-        out.add("X-Forwarded-Proto", "http");
+        out.add("X-Forwarded-Proto", secure ? "https" : "http");
         String host = in.get("Host");
         if (host != null) {
             out.add("X-Forwarded-Host", host);

@@ -39,7 +39,7 @@ import ltm.lb.common.http.HttpResponseHead;
 import ltm.lb.common.util.IoUtil;
 
 /**
- * NFR-04 / ARCHITECTURE §5 step 9, §8: a backend that resets the connection before the first response byte (like a hard
+ * A backend that resets the connection before the first response byte (like a hard
  * kill) must not surface as a 502 for bodiless GET/HEAD/OPTIONS: the LB retries once on another backend.
  */
 class FailoverIT {

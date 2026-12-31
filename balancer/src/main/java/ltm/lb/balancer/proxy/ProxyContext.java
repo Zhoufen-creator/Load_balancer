@@ -18,10 +18,10 @@ public final class ProxyContext {
     public final AccessLog accessLog;
     public final HeaderRewriter rewriter;
     public final EventSink events;
-    /** Sticky-cookie settings (FR-32), copied from {@link LbConfig.StickyCookie}. */
+    /** Sticky-cookie settings, copied from {@link LbConfig.StickyCookie}. */
     public final boolean stickyEnabled;
     public final String stickyName;
-    /** Idle keep-alive sockets to backends (FR-35); {@code null} when {@code backendPool.enabled} is off. */
+    /** Idle keep-alive sockets to backends; {@code null} when {@code backendPool.enabled} is off. */
     public final BackendConnectionPool backendConnections;
     private volatile boolean shuttingDown;
 

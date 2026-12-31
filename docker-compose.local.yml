@@ -1,0 +1,6 @@
+# Local demo on hosts where IIS already uses port 8080.
+services:
+  lb:
+    ports: !override
+      - "127.0.0.1:18880:8080"
+      - "127.0.0.1:8081:18081"

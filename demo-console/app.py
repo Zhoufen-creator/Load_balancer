@@ -12,6 +12,8 @@ POST bodies must be JSON (so a plain cross-site form cannot trigger an action).
 import asyncio
 import json
 import os
+import random
+import math
 import time
 from collections import deque
 
@@ -35,6 +37,16 @@ DASHBOARD_URL = os.environ.get("DASHBOARD_URL", "http://localhost:8081")
 WEAK_CPU_MS, NORMAL_CPU_MS, BASE_DELAY_MS = 15, 2, 20
 
 
+def workload(task, mode):
+    rng = random.Random(42)
+    block = ["info"] * 4 + ["prime"] * 3 + ["resize"] * 2 + ["sleep"] if task == "mixed" else [task]
+    while True:
+        rng.shuffle(block)
+        for name in block:
+            path = "image/resize" if name == "resize" else name
+            yield name, "/api/" + path + ("?mode=" + mode if name != "info" else "")
+
+
 def now_ms():
     return int(time.time() * 1000)
 
@@ -51,6 +63,7 @@ class Console:
         self.client_failed = 0
         self.latencies = deque(maxlen=20000)  # (t, ms)
         self.load_rps = 0
+        self.load_plan = workload("info", "medium")
         self.load_task = None
         self.burst = None   # last burst result / progress
 
@@ -122,15 +135,18 @@ class Console:
         connector = aiohttp.TCPConnector(limit=128)
         sem = asyncio.Semaphore(128)
         async with aiohttp.ClientSession(connector=connector) as s:
-            async def fire():
+            async def fire(path):
                 try:
-                    await self.one_request(s)
+                    await self.one_request(s, path)
                 finally:
                     sem.release()
             next_at = time.perf_counter()
             while self.load_rps > 0:
                 await sem.acquire()
-                asyncio.create_task(fire())
+                if not self.load_rps:
+                    sem.release()
+                    break
+                asyncio.create_task(fire(next(self.load_plan)[1]))
                 next_at += 1.0 / self.load_rps
                 delay = next_at - time.perf_counter()
                 if delay > 0:
@@ -138,9 +154,9 @@ class Console:
                 elif delay < -1:          # fell behind (server slow): don't burst to catch up
                     next_at = time.perf_counter()
 
-    async def run_burst(self, n, conc):
-        self.burst = {"running": True, "n": n, "concurrency": conc, "done": 0}
+    async def run_burst(self, n, conc, plan, task, mode):
         lat, served, failed = [], {}, 0
+        times = {}
         queue = iter(range(n))
         t0 = time.perf_counter()
         connector = aiohttp.TCPConnector(limit=conc)
@@ -148,8 +164,10 @@ class Console:
             async def worker():
                 nonlocal failed
                 for _ in queue:
-                    ok, by, ms = await self.one_request(s)
+                    kind, path = next(plan)
+                    ok, by, ms = await self.one_request(s, path)
                     if ok:
+                        times.setdefault(kind, []).append(ms)
                         lat.append(ms)
                         served[by] = served.get(by, 0) + 1
                     else:
@@ -158,12 +176,14 @@ class Console:
             await asyncio.gather(*(worker() for _ in range(conc)))
         dur = time.perf_counter() - t0
         lat.sort()
-        pct = lambda p: round(lat[min(len(lat) - 1, int(p / 100 * len(lat)))], 1) if lat else None
+        def pct(p, values=lat):
+            return round(values[math.ceil(p / 100 * len(values)) - 1], 1) if values else None
         ok = len(lat)
         self.burst = {
             "running": False, "n": n, "concurrency": conc, "done": n, "ok": ok, "failed": failed,
             "seconds": round(dur, 2), "rps": round(n / dur, 1) if dur else None,
             "p50": pct(50), "p95": pct(95), "p99": pct(99),
+            "task": task, "mode": mode, "taskP95": {k: pct(95, sorted(v)) for k, v in times.items()},
             "share": {k: round(v * 100 / ok, 1) for k, v in sorted(served.items()) if k} if ok else {},
             "algorithm": await self.current_algorithm(), "at": now_ms(),
         }
@@ -174,6 +194,12 @@ class Console:
     # ---------- actions ----------
     async def act(self, a):
         name = a.get("action")
+        if name in ("hit", "load", "burst"):
+            task, mode = a.get("task", "info"), a.get("mode", "medium")
+            plan = workload(task, mode)
+            # Validate before scheduling asynchronous work.
+            if task not in ("info", "prime", "resize", "sleep", "mixed") or mode not in ("light", "medium", "heavy"):
+                raise web.HTTPBadRequest(text="Invalid task or mode")
         bid = (a.get("id") or "").upper()
         if bid and bid not in BACKENDS:
             raise web.HTTPBadRequest(text=f"unknown server {bid}")
@@ -183,14 +209,16 @@ class Console:
             seq = []
             async with aiohttp.ClientSession() as s:
                 for _ in range(n):
-                    ok, by, ms = await self.one_request(s)
-                    seq.append({"ok": ok, "by": by, "ms": round(ms, 1)})
+                    kind, path = next(plan)
+                    ok, by, ms = await self.one_request(s, path)
+                    seq.append({"ok": ok, "by": by, "ms": round(ms, 1), "task": kind})
             self.event("Gửi thử %d request: %s" % (n, " ".join(x["by"] or "✗" for x in seq)))
             return {"sequence": seq}
 
         if name == "load":
             rps = max(0, min(500, int(a.get("rps", 0))))
             was = self.load_rps
+            self.load_plan = plan
             self.load_rps = rps
             if rps and (self.load_task is None or self.load_task.done()):
                 self.load_task = asyncio.create_task(self.run_load())
@@ -208,7 +236,8 @@ class Console:
             n = max(10, min(20000, int(a.get("n", 2000))))
             conc = max(1, min(64, int(a.get("concurrency", 16))))
             self.event(f"Bắt đầu tải mạnh: {n} request, {conc} luồng song song")
-            asyncio.create_task(self.run_burst(n, conc))
+            self.burst = {"running": True, "n": n, "concurrency": conc, "done": 0}
+            asyncio.create_task(self.run_burst(n, conc, plan, task, mode))
             return {"started": True}
 
         if name in ("kill", "revive"):
@@ -273,6 +302,8 @@ class Console:
             return {"ok": True}
 
         if name == "clear":
+            if self.burst and self.burst.get("running"):
+                raise web.HTTPConflict(text="Đợi tải mạnh hoàn tất trước khi xoá số liệu")
             self.client_ok = self.client_failed = 0
             self.latencies.clear()
             self.events.clear()

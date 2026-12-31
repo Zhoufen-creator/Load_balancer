@@ -107,5 +107,71 @@
     btn.disabled = false;
   };
 
+  const get = id => document.getElementById(id);
+  const task = get('task'), mode = get('mode'), target = get('target');
+  const result = get('task-result'), image = get('resized');
+  const sizes = {light: ['512 × 512', '256x256'], medium: ['1920 × 1080', '640x360'], heavy: ['2560 × 1440', '1280x720']};
+  let objectURL;
+  function resetOutput() {
+    if (objectURL) URL.revokeObjectURL(objectURL);
+    objectURL = null;
+    image.removeAttribute('src');
+    image.hidden = true;
+    get('output-caption').textContent = 'Chọn Xử lý ảnh để so sánh';
+    result.textContent = '';
+  }
+  function configure() {
+    resetOutput();
+    const resize = task.value === 'image/resize';
+    get('previews').hidden = get('target-field').hidden = !resize;
+    get('mode-field').hidden = task.value === 'info';
+    get('run-task').textContent = resize ? 'Xử lý ảnh' : 'Gửi yêu cầu';
+    if (resize) {
+      const [label, size] = sizes[mode.value];
+      target.value = size;
+      get('source-caption').textContent = 'Ảnh gốc · ' + label;
+      get('original').src = '/api/image/resize?output=original&mode=' + mode.value;
+    }
+  }
+  task.onchange = mode.onchange = configure;
+  target.onchange = resetOutput;
+  configure();
+  get('task-form').onsubmit = async function (event) {
+    event.preventDefault();
+    resetOutput();
+    const controls = Array.from(this.elements);
+    controls.forEach(c => c.disabled = true);
+    result.textContent = 'Đang xử lý…';
+    try {
+      const resize = task.value === 'image/resize';
+      const url = '/api/' + task.value + '?mode=' + mode.value + (resize ? '&output=image&target=' + target.value : '');
+      const start = performance.now();
+      const response = await fetch(url, {cache: 'no-store'});
+      if (!response.ok) throw Error('HTTP ' + response.status);
+      let detail;
+      if (resize) {
+        const blob = await response.blob();
+        objectURL = URL.createObjectURL(blob);
+        image.src = objectURL;
+        await image.decode();
+        image.hidden = false;
+        get('output-caption').textContent = 'Ảnh đích · ' + image.naturalWidth + ' × ' + image.naturalHeight;
+        detail = (blob.size / 1024).toFixed(1) + ' KiB';
+      } else {
+        const data = await response.json();
+        detail = task.value === 'prime' ? data.primeCount + ' số nguyên tố ≤ ' + data.limit + ' · Lớn nhất ' + data.maxPrime
+          : task.value === 'sleep' ? 'Chờ ' + data.sleptMs + ' ms' : data.requestCount + ' request đã nhận';
+      }
+      const by = response.headers.get('X-Backend-Id') || response.headers.get('X-Served-By');
+      const ms = response.headers.get('X-Processing-Time-Ms');
+      result.textContent = 'Server ' + by + ' · ' + detail + (ms ? ' · Xử lý ' + ms + ' ms' : '')
+        + ' · Tổng ' + (performance.now() - start).toFixed(1) + ' ms';
+    } catch (error) {
+      resetOutput();
+      result.textContent = 'Yêu cầu thất bại · ' + error.message;
+    } finally {
+      controls.forEach(c => c.disabled = false);
+    }
+  };
   connect();
 })();

@@ -13,6 +13,11 @@ public final class Metrics {
     public final LongAdder status4xx = new LongAdder();
     public final LongAdder status5xx = new LongAdder();
     public final LongAdder rateLimited = new LongAdder();
+    public final LongAdder connectTimeouts = new LongAdder();
+    public final LongAdder readTimeouts = new LongAdder();
+    public final LongAdder retrySuccesses = new LongAdder();
+    public final LongAdder retryFailures = new LongAdder();
+    public volatile Double processCpu;
     public final LongAdder retries = new LongAdder();
     public final LongAdder clientAborts = new LongAdder();
     public final AtomicInteger activeConnections = new AtomicInteger();

@@ -37,6 +37,7 @@ public final class IoUtil {
      */
     public static void lingerClose(Socket s, InputStream in, int maxBytes, int maxMs) {
         try {
+            if (s instanceof javax.net.ssl.SSLSocket) return; // finally closes TLS with close_notify
             s.shutdownOutput();
             long deadline = System.nanoTime() + maxMs * 1_000_000L;
             byte[] buf = new byte[4096];

@@ -1,0 +1,8 @@
+# CPU quotas for the asymmetric preflight. Keep the same request capacity on all nodes.
+services:
+  backend-a:
+    cpus: 1.5
+  backend-b:
+    cpus: 1.0
+  backend-c:
+    cpus: 0.5

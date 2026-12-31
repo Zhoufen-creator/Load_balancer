@@ -23,10 +23,10 @@ import com.google.gson.JsonObject;
 
 import ltm.lb.common.util.Json;
 
-/** GET /metrics, --cpu-work-ms and POST /admin/cpu-work (API.md §4.1, §4.2, §4.5; FR-40, FR-41). */
+/** GET /metrics, --cpu-work-ms and POST /admin/cpu-work. */
 class BackendMetricsTest {
     private static final List<String> FIELDS = List.of("id", "ts", "cpu", "cpuCores", "memUsedBytes", "memMaxBytes",
-            "mem", "inFlight", "capacity", "requestCount", "uptimeSec");
+            "mem", "inFlight", "capacity", "requestCount", "uptimeSec", "gcCount", "gcTimeMs", "imageMaxConcurrent", "jvmStartMs");
 
     private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();

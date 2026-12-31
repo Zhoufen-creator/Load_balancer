@@ -14,7 +14,7 @@ import ltm.lb.balancer.core.RequestContext;
 import ltm.lb.common.util.Clock;
 
 /**
- * Dynamic Weighted Scoring (ARCHITECTURE §7.1, D-021…D-025): memory guard, then P2C (default) or BEST over the
+ * Dynamic Weighted Scoring: memory guard, then P2C (default) or BEST over the
  * score of {@link ScoreCalculator}. The static backend weight is not used. The select path only reads volatile/atomic
  * fields and the settings reference: no I/O, no locks.
  */
@@ -70,23 +70,25 @@ public final class DynamicWeightedScoring implements LoadBalancingStrategy {
         return Optional.of(s.selection() == ScoringSettings.Selection.BEST ? best(list, s, now) : p2c(list, s, now));
     }
 
-    /** D-024: drop candidates whose fresh M exceeds the guard, unless that drops all of them. */
+    /** Drop candidates whose fresh M exceeds the guard, unless that drops all of them. */
     private static List<Backend> applyMemoryGuard(List<Backend> candidates, ScoringSettings s, long now) {
-        int over = 0;
-        for (Backend b : candidates) {
+        if (!s.memoryGuardEnabled()) return candidates;
+        List<Backend> kept = null;
+        List<Backend> excluded = null;
+        for (int i = 0; i < candidates.size(); i++) {
+            Backend b = candidates.get(i);
             if (ScoreCalculator.memoryOverGuard(b, s, now)) {
-                over++;
-            }
-        }
-        if (over == 0 || over == candidates.size()) {
-            return candidates;
-        }
-        List<Backend> kept = new ArrayList<>(candidates.size() - over);
-        for (Backend b : candidates) {
-            if (!ScoreCalculator.memoryOverGuard(b, s, now)) {
+                if (kept == null) {
+                    kept = new ArrayList<>(candidates.subList(0, i));
+                    excluded = new ArrayList<>();
+                }
+                excluded.add(b);
+            } else if (kept != null) {
                 kept.add(b);
             }
         }
+        if (kept == null || kept.isEmpty()) return candidates;
+        for (Backend b : excluded) b.metrics().memoryGuardExclusions.increment();
         return kept;
     }
 

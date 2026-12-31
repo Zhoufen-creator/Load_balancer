@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run the whole experiment suite S1 -> S2 -> S3 -> S4 (EXPERIMENTS.md sections 4 and 5), restarting the backends
+# Run the whole experiment suite S1 -> S2 -> S3 -> S4, restarting the backends
 # between scenarios, then `loadgen recommend` on the result folder reports/experiments/<yyyyMMdd-HHmm>/.
-# Always stops every process at the end (also on error). Defaults = EXPERIMENTS section 4 (about 15 minutes).
+# Always stops every process at the end (also on error). Default run takes about 15 minutes.
 # Usage: ./scripts/run-experiments.sh [--requests 3000] [--repeats 3] [--duration-s 30] [--midrun-s 10]
 #                                     [--warmup-requests 200] [--pause-s 5] [--no-build]
 # Quick trial: --requests 200 --repeats 2 --duration-s 12 --warmup-requests 20 --pause-s 1
@@ -63,7 +63,7 @@ experiment S3 main "$algos" --duration-s "$duration" \
   --midrun "${midrun}:http://127.0.0.1:9002/admin/delay?ms=200" \
   --after-run "http://127.0.0.1:9002/admin/delay?ms=20"
 
-# S4: DWS sensitivity on the S2 configuration (EXPERIMENTS section 5): label|weights cpu,mem,load,latency|selection
+# S4: DWS sensitivity on the S2 configuration: label|weights cpu,mem,load,latency|selection
 echo "=== S4 (on S2) ==="
 start_scenario S2
 for v in "V0-baseline|0.35,0.15,0.30,0.20|P2C" \

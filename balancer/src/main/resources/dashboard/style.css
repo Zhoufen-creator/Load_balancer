@@ -280,6 +280,10 @@ input:focus, select:focus { outline: 2px solid #9cc3f2; outline-offset: 0; borde
 /* ---------- experiments ---------- */
 .inline-select { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
 .table-wrap { overflow-x: auto; }
+#dws-card p { margin: 12px 0 0; }
+#dws-rows small { display: block; color: var(--ink-2); margin-top: 2px; }
+#dws-rows .omitted { color: var(--warn-ink); background: var(--warn-bg); }
+#dws-rows .score { font-size: 16px; font-weight: 700; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th { text-align: left; font-size: 12px; color: var(--ink-2); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .tbl td { padding: 9px 10px; border-bottom: 1px solid #f1f2f5; white-space: nowrap; }
@@ -301,6 +305,9 @@ input:focus, select:focus { outline: 2px solid #9cc3f2; outline-offset: 0; borde
 .d-title { font-weight: 650; font-size: 13.5px; }
 .d-sub { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-top: 4px; }
 .d-sub .muted { font-weight: 400; }
+.d-plan { display: flex; gap: 10px; margin-bottom: 10px; }
+.d-plan label { flex: 1; font-size: 12px; }
+.d-plan select { width: 100%; display: block; margin-top: 4px; }
 .d-row { flex-direction: row; }
 .d-row .btn:first-child { flex: 1; }
 .d-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }

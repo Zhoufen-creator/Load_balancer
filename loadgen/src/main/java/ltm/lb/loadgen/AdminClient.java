@@ -20,7 +20,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 /**
- * Minimal client for the LB admin WebSocket (API.md §3.2-3.4), built on the JDK {@link WebSocket}. Independent of the
+ * Minimal client for the LB admin WebSocket, built on the JDK {@link WebSocket}. Independent of the
  * {@code common} module. Sends {@code command} messages with an id and waits for the matching {@code ack}.
  */
 final class AdminClient implements AutoCloseable {
@@ -44,6 +44,26 @@ final class AdminClient implements AutoCloseable {
     private final CompletableFuture<JsonObject> firstSnapshot = new CompletableFuture<>();
     private final AtomicInteger seq = new AtomicInteger();
     private volatile JsonObject latestSnapshot;
+    private Telemetry window;
+
+    private synchronized void acceptSnapshot(JsonObject snapshot) {
+        latestSnapshot = snapshot;
+        if (window != null) window.sample(snapshot);
+        notifyAll();
+    }
+
+    /** Use the next admin sample as a boundary to avoid counting the warmup phase. */
+    synchronized void boundary(Telemetry next) throws InterruptedException, AdminException {
+        JsonObject before = latestSnapshot;
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        while (latestSnapshot == before) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new AdminException("No snapshot at measurement boundary");
+            TimeUnit.NANOSECONDS.timedWait(this, remaining);
+        }
+        window = next;
+        if (window != null) window.sample(latestSnapshot);
+    }
     private volatile boolean closed;
     private volatile String closeReason;
     private WebSocket ws;
@@ -188,7 +208,7 @@ final class AdminClient implements AutoCloseable {
             switch (type) {
                 case "hello" -> hello.complete(o);
                 case "snapshot" -> {
-                    latestSnapshot = o;
+                    acceptSnapshot(o);
                     firstSnapshot.complete(o);
                 }
                 case "ack" -> {

@@ -10,3 +10,9 @@ docs
 backend-py
 scripts
 *.md
+.tls/
+*.p12
+*.key
+.github
+**/__pycache__
+*.log

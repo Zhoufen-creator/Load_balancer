@@ -27,7 +27,7 @@ import ltm.lb.balancer.strategy.ScoreCalculator;
 import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.common.util.FakeClock;
 
-/** TESTING §6.1: ScoreCalculator and DWS selection (ARCHITECTURE §7.1, D-021…D-025). */
+/** ScoreCalculator and DWS selection. */
 class ScoringTest {
     private static final double EPS = 1e-9;
     private static final RequestContext CTX = RequestContext.of("10.0.0.1");
@@ -369,6 +369,42 @@ class ScoringTest {
             assertNotEquals(seq.get(i - 1), seq.get(i), "ties rotate: " + seq);
         }
         assertTrue(seq.contains("a") && seq.contains("b") && !seq.contains("c"), seq.toString());
+    }
+
+    @Test
+    void guardToggleSurvivesReweightAndCountsOnlyRealExclusions() {
+        Backend hot = backend("hot"), other = backend("other");
+        metrics(hot, 0.0, 0.99, null);
+        metrics(other, 0.8, 0.3, null);
+        var cfg = new LbConfig.ScoringConfig();
+        for (boolean enabled : List.of(false, true)) {
+            cfg.memoryGuardEnabled = enabled;
+            var settings = ScoringSettings.from(cfg).withSelection(ScoringSettings.Selection.BEST).withWeights(1, 0, 0, 0);
+            var d = dws(settings, 1);
+            assertSame(enabled ? other : hot, d.select(List.of(hot, other), CTX).orElseThrow());
+            assertSame(hot, d.select(List.of(hot), CTX).orElseThrow());
+            assertEquals(enabled ? 1 : 0, hot.metrics().memoryGuardExclusions.sum());
+        }
+    }
+
+    @Test
+    void staleEpisodeExcludesMissingLatencyAndCountsRecoveryOnce() {
+        Backend b = backend("a");
+        metrics(b, 0.1, 0.2, null);
+        long start = clock.currentTimeMillis();
+        var m = b.metrics();
+        m.sampleStaleness(start + 3000, 3000);
+        m.sampleStaleness(start + 3100, 3000);
+        m.sampleStaleness(start + 3300, 3000);
+        Map<String, Object> out = new HashMap<>();
+        m.stale.write(out, "stale", start + 3400);
+        assertEquals(300L, out.get("staleDurationMs"));
+        clock.advanceMillis(3500);
+        metrics(b, 0.2, 0.3, null);
+        m.sampleStaleness(start + 3500, 3000);
+        m.stale.write(out, "stale", start + 5000);
+        assertEquals(400L, out.get("staleDurationMs"));
+        assertEquals(1L, out.get("staleTransitions"));
     }
 
     @Test

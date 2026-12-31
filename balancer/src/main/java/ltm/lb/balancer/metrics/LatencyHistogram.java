@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 import ltm.lb.common.util.Clock;
 
 /**
- * Latency percentiles over a 30 s sliding window (FR-34): fixed logarithmic buckets from 1 ms to 10 s.
+ * Latency percentiles over a 30 s sliding window: fixed logarithmic buckets from 1 ms to 10 s.
  *
  * <p>Buckets: index 0 holds every sample {@code <= 1 ms} (so also {@code < 1 ms}); index {@code i} (1..80) holds
  * {@code (10^((i-1)/20), 10^(i/20)]} ms, i.e. 20 buckets per decade (ratio ~1.12); the last bucket (upper bound
@@ -18,7 +18,7 @@ import ltm.lb.common.util.Clock;
  * {@code (key << 32 | 1)}. Rotation therefore cannot race with a clear: concurrent writers of the new second either
  * win the reset CAS or retry and increment the fresh value, so no sample is lost. A writer that stalled long enough
  * for its slot to be reused by a newer second (&gt;= 30 s) drops its now-expired sample instead of wiping the newer
- * counts. {@link #record} is lock-free (no monitor, ARCHITECTURE §4.3 R3); readers take a best-effort snapshot.
+ * counts. {@link #record} is lock-free; readers take a best-effort snapshot.
  */
 public final class LatencyHistogram {
     public static final int WINDOW_SECONDS = 30;

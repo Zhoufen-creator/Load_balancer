@@ -33,6 +33,17 @@ import ltm.lb.common.util.Clock;
 import ltm.lb.common.util.Ids;
 
 class HeaderRewriterTest {
+    @Test
+    void forwardedProtocolComesFromListenerEvenForUpgrade() throws IOException {
+        for (boolean upgrade : new boolean[]{true, false}) {
+            for (boolean secure : new boolean[]{true, false}) {
+                var head = req("X-Forwarded-Proto: spoof\r\nX-Forwarded-Proto: other\r\n");
+                var forwarded = rw.forRequest(head, "127.0.0.1", "r1", upgrade, false, secure);
+                assertEquals(List.of(secure ? "https" : "http"), forwarded.headers().getAll("X-Forwarded-Proto"));
+            }
+        }
+    }
+
     final HeaderRewriter rw = new HeaderRewriter(new Ids());
 
     static HttpRequestHead req(String headers) throws IOException {

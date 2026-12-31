@@ -38,7 +38,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
     private final boolean stickyCookie;
     private final boolean metricsEnabled;
     private final ExperimentStore experiments;
-    /** {@code algorithm} of the config file at startup (canonical name, D-031); never changed by set_algorithm. */
+    /** {@code algorithm} of the config file at startup (canonical name); never changed by set_algorithm. */
     private final String defaultAlgorithm;
     private volatile SnapshotBuilder snapshots;
     private volatile CommandHandler commands;
@@ -179,7 +179,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         }
     }
 
-    /** The {@code experiments} message (API.md §3.3): every stored result, newest last. */
+    /** The {@code experiments} message: every stored result, newest last. */
     public Map<String, Object> experimentsMessage() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", "experiments");
@@ -219,7 +219,7 @@ public final class DashboardHub implements MiniHttpServer.WsHandler, EventSink {
         }
     }
 
-    /** The hello message sent first on every dashboard connection (API.md §3.3). */
+    /** The hello message sent first on every dashboard connection. */
     public Map<String, Object> hello() {
         Map<String, Object> hello = new LinkedHashMap<>();
         hello.put("type", "hello");

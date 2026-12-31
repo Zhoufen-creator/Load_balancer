@@ -52,7 +52,7 @@ import ltm.lb.balancer.core.Backend;
 import ltm.lb.balancer.core.BackendStatus;
 import ltm.lb.common.util.Json;
 
-/** Extension 2 integration tests: FR-30 drain / undrain, FR-31 self-registration, FR-32 sticky cookie (ARCHITECTURE sections 7, 18). */
+/** Extension 2 integration tests: drain / undrain, self-registration, sticky cookie. */
 class Ext2IT {
     final Map<String, BackendApp> backends = new HashMap<>();
     LoadBalancer lb;
@@ -360,7 +360,7 @@ class Ext2IT {
         assertEquals("UP", snapC.get("status").getAsString());
     }
 
-    // ------------------------------------------------------------------ FR-31 self-registration (API.md §3.5, D-007)
+    // ------------------------------------------------------------------ self-registration
 
     String registerUrl() {
         return "ws://127.0.0.1:" + lb.adminPort() + "/ws/register";
@@ -473,7 +473,7 @@ class Ext2IT {
 
         waitUntil(() -> "DOWN".equals(snapshotStatus("D")), 5000, "killed D becomes DOWN in snapshot");
         assertEquals(BackendStatus.DOWN, backend("D").status());
-        // a few removal sweeps (250 ms) later it is still there: closing the socket changes nothing (D-007)
+        // a few removal sweeps (250 ms) later it is still there: closing the socket changes nothing
         Thread.sleep(700);
         JsonObject snapD = snapshotEntry("D");
         assertTrue(snapD != null, "killed D stays in the snapshot");
@@ -543,7 +543,7 @@ class Ext2IT {
         }
     }
 
-    // ------------------------------------------------------------------ FR-32 sticky cookie (ARCHITECTURE section 7)
+    // ------------------------------------------------------------------ sticky cookie
 
     static final String STICKY = "LB_STICKY";
 
@@ -705,7 +705,7 @@ class Ext2IT {
         assertTrue(seen.size() >= 2, "a LB_STICKY cookie is ignored when disabled: round robin still rotates " + seen);
     }
 
-    // ------------------------------------------------------------------ FR-35 backend connection pooling (ARCHITECTURE section 18)
+    // ------------------------------------------------------------------ backend connection pooling
 
     enum FakeMode {
         /** Content-Length response, socket kept open. */

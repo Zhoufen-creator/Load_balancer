@@ -49,7 +49,7 @@ public final class ExperimentSummary {
     }
 
     /**
-     * The list rotated left by {@code r} positions (r = 0: a, b, c; r = 1: b, c, a; r = 2: c, a, b), EXPERIMENTS §4.
+     * The list rotated left by {@code r} positions (r = 0: a, b, c; r = 1: b, c, a; r = 2: c, a, b).
      */
     public static <T> List<T> rotate(List<T> list, int r) {
         List<T> out = new ArrayList<>(list.size());

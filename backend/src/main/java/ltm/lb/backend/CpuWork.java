@@ -1,7 +1,7 @@
 package ltm.lb.backend;
 
 /**
- * Simulated CPU work (ARCHITECTURE §16, D-026): busy-loops for N ms of wall-clock time by repeatedly hashing a
+ * Simulated CPU work: busy-loops for N ms of wall-clock time by repeatedly hashing a
  * small buffer until {@link System#nanoTime()} passes the deadline. The hash result is stored in {@link #sink} so
  * the JIT cannot treat the loop as dead code.
  */

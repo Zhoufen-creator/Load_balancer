@@ -102,6 +102,24 @@
         <div class="chart-wrap" id="sv-chart"></div>
       </section>
 
+      <section class="card" id="dws-card" hidden>
+        <div class="card-head">
+          <div><h2 id="dws-title">Điểm tải DWS</h2><div class="muted small" id="dws-mode"></div></div>
+          <a href="#settings" class="btn sm">Chỉnh trọng số</a>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl" aria-labelledby="dws-title">
+            <thead><tr>
+              <th>Server</th><th class="n">Điểm S</th>
+              <th class="n">CPU · C</th><th class="n">Heap · M</th>
+              <th class="n">Tải · A</th><th class="n">Độ trễ · R</th><th>Ghi chú</th>
+            </tr></thead>
+            <tbody id="dws-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted small">Dòng trên là giá trị chuẩn hóa từ 0 đến 1. Dòng dưới là trọng số ước tính sau khi loại dữ liệu cũ hoặc thiếu. Điểm S do bộ cân bằng tải tính trước khi làm tròn.</p>
+      </section>
+
       <div class="detail-grid" id="sv-cards"></div>
 
       <section class="card add-card">
@@ -204,6 +222,16 @@
         <div class="d-sec">
           <div class="d-title">Gửi request</div>
           <div class="d-stats" id="d-stats"></div>
+          <div class="d-plan">
+            <label>Tác vụ<select id="d-task">
+              <option value="info">Thông tin</option><option value="prime">Số nguyên tố</option>
+              <option value="resize">Resize ảnh</option><option value="sleep">Chờ xử lý</option>
+              <option value="mixed">Hỗn hợp</option>
+            </select></label>
+            <label>Mức tải<select id="d-mode">
+              <option value="light">Light</option><option value="medium" selected>Medium</option><option value="heavy">Heavy</option>
+            </select></label>
+          </div>
           <button class="btn primary" id="d-hit">Gửi 9 request</button>
           <div class="chips" id="d-hit-result"></div>
           <div class="d-sub">Tải nền liên tục</div>

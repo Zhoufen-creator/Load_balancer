@@ -15,9 +15,9 @@ import ltm.lb.common.util.Json;
 import ltm.lb.common.ws.WebSocketSession;
 
 /**
- * Backend self-registration over {@code /ws/register} (FR-31, API.md §3.5). Validation and effects are delegated to the
+ * Backend self-registration over {@code /ws/register}. Validation and effects are delegated to the
  * {@code add_backend} / {@code remove_backend} commands of {@link CommandHandler}. Closing the socket changes nothing: health
- * checks decide (D-007).
+ * checks decide.
  */
 public final class RegistrationHandler implements MiniHttpServer.WsHandler {
     private static final Logger LOG = Logger.getLogger(RegistrationHandler.class.getName());

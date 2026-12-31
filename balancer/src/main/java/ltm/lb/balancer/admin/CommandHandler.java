@@ -22,7 +22,7 @@ import ltm.lb.balancer.strategy.ScoringSettings;
 import ltm.lb.balancer.strategy.Strategies;
 import ltm.lb.common.util.Clock;
 
-/** Validates and applies dashboard commands (API.md §3.4); returns the ack message. */
+/** Validates and applies dashboard commands; returns the ack message. */
 public final class CommandHandler {
     private static final Logger LOG = Logger.getLogger(CommandHandler.class.getName());
     private static final Pattern BACKEND_ID = Pattern.compile("[A-Za-z0-9_-]{1,16}");
@@ -33,7 +33,7 @@ public final class CommandHandler {
     /** Live DWS settings shared with every DWS instance this handler creates (and the snapshot). */
     private final AtomicReference<ScoringSettings> scoring;
     private final Clock clock;
-    /** Experiment results reported by {@code loadgen} (FR-47); the store notifies the dashboards itself. */
+    /** Experiment results reported by {@code loadgen}; the store notifies the dashboards itself. */
     private final ExperimentStore experiments;
 
     /** Own default scoring settings and the system clock (tests that do not need DWS wiring). */
@@ -152,7 +152,7 @@ public final class CommandHandler {
 
     private static final String[] WEIGHT_KEYS = {"cpu", "mem", "load", "latency"};
 
-    /** set_scoring_weights (API.md §3.4): all four keys required, each >= 0, not all 0; normalized to sum 1. */
+    /** set_scoring_weights: all four keys required, each >= 0, not all 0; normalized to sum 1. */
     private Map<String, Object> setScoringWeights(JsonObject p) throws CommandError {
         double[] w = new double[WEIGHT_KEYS.length];
         for (int i = 0; i < WEIGHT_KEYS.length; i++) {
@@ -185,7 +185,7 @@ public final class CommandHandler {
         return weights;
     }
 
-    /** set_scoring_selection (API.md §3.4): P2C or BEST. */
+    /** set_scoring_selection: P2C or BEST. */
     private Map<String, Object> setScoringSelection(JsonObject p) throws CommandError {
         JsonElement e = p.get("selection");
         if (e == null || e.isJsonNull()) {
@@ -236,7 +236,7 @@ public final class CommandHandler {
     private static final double MAX_EXACT_INT = 9_007_199_254_740_991d;
 
     /**
-     * experiment_result (API.md §3.4, FR-47): one result object as in the {@code experiments} message, without
+     * experiment_result: one result object as in the {@code experiments} message, without
      * {@code ts}. Missing required field → BAD_REQUEST, wrong type or negative → INVALID_VALUE. The LB adds {@code ts},
      * stores it (max 200, the store pushes {@code experiments}) and emits EXPERIMENT_RECORDED.
      */
@@ -314,7 +314,7 @@ public final class CommandHandler {
         return res;
     }
 
-    /** clear_experiments (API.md §3.4): empty the store (the store pushes the empty list) and emit EXPERIMENTS_CLEARED. */
+    /** clear_experiments: empty the store (the store pushes the empty list) and emit EXPERIMENTS_CLEARED. */
     private Map<String, Object> clearExperiments() {
         int removed = experiments.clear();
         LOG.info("experiment results cleared (" + removed + " removed)");
@@ -456,7 +456,7 @@ public final class CommandHandler {
         return r;
     }
 
-    /** add_backend (FR-31): in-memory only, never written back to the config file (ARCHITECTURE §14). */
+    /** add_backend: in-memory only, never written back to the config file. */
     private Map<String, Object> addBackend(JsonObject p) throws CommandError {
         for (String f : new String[] {"id", "host", "port"}) {
             if (!p.has(f) || p.get(f).isJsonNull()) {
@@ -500,7 +500,7 @@ public final class CommandHandler {
         return r;
     }
 
-    /** remove_backend (FR-31): drain now, the LoadBalancer sweep removes it once idle. */
+    /** remove_backend: drain now, the LoadBalancer sweep removes it once idle. */
     private Map<String, Object> removeBackend(JsonObject p) throws CommandError {
         Backend b = backend(p);
         setDraining(b, true);

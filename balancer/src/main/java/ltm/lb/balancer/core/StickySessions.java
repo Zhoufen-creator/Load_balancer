@@ -4,7 +4,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
-/** Cookie-based session affinity (FR-32). Pure logic: no I/O, no state. */
+/** Cookie-based session affinity. Pure logic: no I/O, no state. */
 public final class StickySessions {
     private StickySessions() {
     }
@@ -46,7 +46,10 @@ public final class StickySessions {
      */
     public static Optional<Backend> pinned(List<String> cookieHeaders, String cookieName, Collection<Backend> eligible,
                                            Collection<Backend> excluded) {
-        String id = findCookie(cookieHeaders, cookieName);
+        return pinnedById(findCookie(cookieHeaders, cookieName), eligible, excluded);
+    }
+
+    static Optional<Backend> pinnedById(String id, Collection<Backend> eligible, Collection<Backend> excluded) {
         if (id == null || id.isEmpty()) {
             return Optional.empty();
         }
